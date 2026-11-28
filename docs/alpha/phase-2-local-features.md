@@ -125,6 +125,27 @@ explicitly with `--ignored`. Cross-target `cargo check` for
 `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin` passed for
 `ansa-platform-api` in the A6 report.
 
+## First dogfood follow-up (28 November)
+
+Four issues found in the first manual pass were fixed:
+
+- **Private mode leaked across a restart.** Pause/private were session-only, so
+  a restart resumed capture and the still-current private clipboard item was
+  stored on the first poll. Both flags are now persisted as revisioned settings
+  (`clipboard_paused`, `clipboard_private`) and re-applied before the first
+  poll. Items already captured before the fix remain in history; select one and
+  use `delete` (no id) to remove it.
+- **Minimized windows reported “display unknown”.** A minimized window reports
+  an off-screen iconic rectangle, so bounds-intersection could not identify its
+  monitor. The Windows adapter now falls back to
+  `MonitorFromWindow(MONITOR_DEFAULTTONEAREST)`.
+- **Search results said only “Feature”.** `CommandKind::Feature` now labels its
+  known namespaces as Clipboard, Snippet, Script and Window.
+- **Global script search showed no output.** Starting a script from the global
+  search path now opens the scripts mode before starting the run, so the
+  streamed console is visible. Clipboard/snippet commands remain one-shot actions
+  and report their status line without changing modes.
+
 ## Residual risks and follow-ups
 
 - No physical keyboard, screen-reader, real IME, or real destination-evidence
