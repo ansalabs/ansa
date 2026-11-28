@@ -162,6 +162,12 @@ the result:
 Vault failure is non-fatal at startup. There is no plaintext fallback. Callers
 must report `vault_error` rather than silently writing secrets elsewhere.
 
+`DailyDriver::open_storage_only` is the explicit headless composition for
+commands and tests that need settings, quicklinks or onboarding but not secrets.
+It never opens, creates or prompts for native secure storage and reports no
+vault handle. The CLI `doctor`, `quicklink` and `storage` paths use it; the
+desktop uses `DailyDriver::open`.
+
 ## Generic records
 
 Feature records use the existing revisioned `user_records` table; no feature

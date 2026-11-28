@@ -141,7 +141,10 @@ mutually exclusive and rejected together.
 `--data-dir` opens the durable store, which is single-instance locked. Close a
 running Ansa first: importing, exporting, listing or viewing doctor while it
 holds the data directory fails with an actionable message, and the CLI does not
-retry or bypass the lock.
+retry or bypass the lock. CLI `doctor`, `quicklink` and `storage` commands use
+`DailyDriver::open_storage_only`, so they read settings, quicklinks and
+onboarding state without opening or creating the native vault; the desktop
+still opens the vault through `DailyDriver::open`.
 
 `ansa open` prints the host's actual outcome. It exits nonzero for `Denied`,
 `Failed`, `Unverified` and `NoTarget` and never prints success for them.

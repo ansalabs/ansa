@@ -44,10 +44,14 @@ No IPC show command exists yet; use the desktop's Ctrl+Space shortcut.";
 
 const DATA_DIR_LOCKED: &str = "Ansa is running and holds the data directory; close it before importing/exporting quicklinks or running doctor.";
 
-/// Opens the durable alpha store, translating the single-instance lock into an
-/// actionable message instead of a raw storage error.
+/// Opens the durable alpha store without the native vault.
+///
+/// `doctor`, `quicklink` and `storage` read settings, quicklinks and onboarding
+/// state only. Avoiding the vault keeps headless CI sessions from prompting for
+/// or blocking on Keychain/Secret Service access; the desktop still opens the
+/// vault through [`DailyDriver::open`].
 fn open_driver(directory: impl Into<PathBuf>) -> Result<DailyDriver, String> {
-    DailyDriver::open(directory).map_err(|error| match error {
+    DailyDriver::open_storage_only(directory).map_err(|error| match error {
         AlphaError::Storage(ansa_storage::StorageError::AlreadyLocked { .. }) => {
             DATA_DIR_LOCKED.to_owned()
         }

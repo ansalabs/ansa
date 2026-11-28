@@ -66,6 +66,22 @@ impl DailyDriver {
     /// until an explicit save replaces the record. Vault failure is reported by
     /// [`DailyDriver::vault_error`] and never falls back to plaintext.
     pub fn open(data_dir: impl Into<PathBuf>) -> Result<Self, AlphaError> {
+        Self::open_with_vault(data_dir, true)
+    }
+
+    /// Opens durable storage without opening or creating the native vault.
+    ///
+    /// Use this for headless commands and tests that only need settings,
+    /// quicklinks or onboarding state. It never reads, creates or prompts for
+    /// native secure storage, so it is safe in CI sessions without a usable
+    /// Keychain or Secret Service. The returned driver reports no vault
+    /// (`vault()` and `vault_status()` are `None`); this is an explicit
+    /// storage-only composition, not a plaintext fallback.
+    pub fn open_storage_only(data_dir: impl Into<PathBuf>) -> Result<Self, AlphaError> {
+        Self::open_with_vault(data_dir, false)
+    }
+
+    fn open_with_vault(data_dir: impl Into<PathBuf>, open_vault: bool) -> Result<Self, AlphaError> {
         let data_dir = data_dir.into();
         std::fs::create_dir_all(&data_dir)?;
         let config = StorageConfig::new(
@@ -78,9 +94,13 @@ impl DailyDriver {
         // MCP and agent features can still start and report the typed reason
         // when the keyring is locked, missing or unsupported. No plaintext
         // fallback is selected here.
-        let (vault, vault_error) = match Vault::open(&vault_dir) {
-            Ok(vault) => (Some(vault), None),
-            Err(error) => (None, Some(error.to_string())),
+        let (vault, vault_error) = if open_vault {
+            match Vault::open(&vault_dir) {
+                Ok(vault) => (Some(vault), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
+        } else {
+            (None, None)
         };
         let mut driver = Self {
             onboarding_path: data_dir.join(ONBOARDING_FILE),

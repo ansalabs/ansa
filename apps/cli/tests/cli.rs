@@ -1,13 +1,40 @@
 //! Black-box CLI tests driven through the real `ansa` binary.
 
 use std::fs;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
+/// Runs the real CLI with a bounded wait.
+///
+/// A regression that blocks in a storage or platform call must fail the test
+/// quickly instead of holding a CI job open until its job-level timeout.
 fn ansa(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ansa"))
+    const TIMEOUT: Duration = Duration::from_secs(60);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ansa"))
         .args(args)
-        .output()
-        .expect("run ansa binary")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ansa binary");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match child.try_wait().expect("wait for ansa binary") {
+            Some(_) => break,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let output = child
+                    .wait_with_output()
+                    .expect("collect timed-out ansa output");
+                panic!(
+                    "ansa {args:?} exceeded {TIMEOUT:?}\nstdout: {}\nstderr: {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            None => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    child.wait_with_output().expect("collect ansa output")
 }
 
 fn stdout(output: &Output) -> String {
@@ -207,8 +234,14 @@ fn quicklink_data_dir_import_is_persisted_and_visible_to_doctor() {
         "mixing --library and --data-dir must be rejected"
     );
 
-    // The desktop path reads the same SQLite record through DailyDriver.
-    let driver = ansa_alpha::DailyDriver::open(&data_dir).expect("open driver");
+    // The desktop path reads the same SQLite record through DailyDriver. This
+    // test deliberately uses the storage-only composition: the CLI created the
+    // data directory in a different executable, and a native Keychain item is
+    // ACL-bound to that executable on macOS. Opening the vault here would test
+    // cross-binary Keychain policy (and can block headless CI), not quicklink
+    // persistence.
+    let driver =
+        ansa_alpha::DailyDriver::open_storage_only(&data_dir).expect("open storage driver");
     assert_eq!(driver.quicklinks().len(), 1);
     let composition = driver.compose_catalog(&[]).expect("compose catalog");
     assert_eq!(composition.launchable_quicklinks(), 1);

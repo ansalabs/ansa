@@ -136,6 +136,21 @@ fn storage_settings_cas_backup_and_restore_round_trip() {
 }
 
 #[test]
+fn storage_only_open_never_creates_or_reads_a_native_vault() {
+    let directory = data_dir();
+    let driver =
+        DailyDriver::open_storage_only(directory.path()).expect("open storage-only driver");
+    assert!(driver.vault().is_none());
+    assert!(driver.vault_status().is_none());
+    assert!(driver.vault_error().is_none());
+    assert!(
+        !driver.vault_path().exists(),
+        "storage-only mode must not create the vault directory"
+    );
+    assert!(driver.schema_version() >= 1);
+}
+
+#[test]
 fn quicklinks_preview_commit_persist_import_and_export() {
     let directory = data_dir();
     let mut driver = DailyDriver::open(directory.path()).expect("open driver");
