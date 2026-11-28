@@ -1099,6 +1099,7 @@ impl Render for Launcher {
         } else {
             self.engine.selected().map(|command| match command.kind {
                 CommandKind::Builtin(BuiltinCommand::RefreshApplications) => "Run".into(),
+                CommandKind::Feature { .. } => "Run".into(),
                 _ => "Open".into(),
             })
         };

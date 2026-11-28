@@ -23,6 +23,11 @@ pub(crate) enum DispatchTarget<'a> {
     },
     /// Run a reviewed built-in command.
     Builtin(BuiltinCommand),
+    /// Run a first-party local feature command.
+    Feature {
+        /// Feature namespace that owns the command.
+        namespace: &'a str,
+    },
 }
 
 /// Maps a command identity to its shell handler.
@@ -31,6 +36,9 @@ pub(crate) fn dispatch(command: &Command) -> DispatchTarget<'_> {
         CommandKind::Application { path } => DispatchTarget::Application { path },
         CommandKind::Quicklink { url } => DispatchTarget::Quicklink { url },
         CommandKind::Builtin(builtin) => DispatchTarget::Builtin(*builtin),
+        CommandKind::Feature { namespace } => DispatchTarget::Feature {
+            namespace: namespace.as_str(),
+        },
     }
 }
 
@@ -104,6 +112,15 @@ impl Launcher {
                 return;
             }
             DispatchTarget::Quicklink { url } => ansa_platform_api::open_url(url),
+            DispatchTarget::Feature { namespace } => {
+                self.status = format!(
+                    "Feature command {namespace}:{} is not integrated yet",
+                    command.id.local()
+                );
+                compat::focus(window, &self.input.focus_handle(cx), cx);
+                cx.notify();
+                return;
+            }
             DispatchTarget::Builtin(BuiltinCommand::RefreshApplications) => {
                 self.refresh_catalog(cx);
                 return;
@@ -230,7 +247,8 @@ impl Launcher {
             let text = match &command.kind {
                 CommandKind::Application { path } => path.clone(),
                 CommandKind::Quicklink { url } => url.clone(),
-                _ => command.title.clone(),
+                CommandKind::Feature { .. } => command.title.clone(),
+                CommandKind::Builtin(_) => command.title.clone(),
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.status = copy_status("Target");

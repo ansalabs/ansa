@@ -9,6 +9,7 @@ pub(crate) fn command_icon(kind: &CommandKind) -> Icon {
         CommandKind::Builtin(BuiltinCommand::Settings) => Icon::Settings,
         CommandKind::Builtin(BuiltinCommand::RefreshApplications) => Icon::Refresh,
         CommandKind::Builtin(BuiltinCommand::About) => Icon::Info,
+        CommandKind::Feature { .. } => Icon::App,
     }
 }
 

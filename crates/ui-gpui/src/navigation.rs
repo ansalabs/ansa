@@ -201,6 +201,7 @@ impl Launcher {
                     CommandKind::Application { .. } => "Open application",
                     CommandKind::Quicklink { .. } => "Open link",
                     CommandKind::Builtin(_) => "Run command",
+                    CommandKind::Feature { .. } => "Run command",
                 };
                 let pinned = self.engine.signals().is_favorite(&command.id);
                 (

@@ -221,6 +221,16 @@ pub enum CommandKind {
     Quicklink { url: String },
     /// Run a reviewed first-party behavior.
     Builtin(BuiltinCommand),
+    /// Run a first-party local feature command.
+    ///
+    /// `namespace` is the feature namespace (`clipboard`, `snippet`, `script`,
+    /// `window`) and must match the command identity's namespace. The host
+    /// resolves the feature-specific action from the identity at invocation
+    /// time; this kind is never constructed for untrusted third-party commands.
+    Feature {
+        /// Feature namespace that owns the command.
+        namespace: String,
+    },
 }
 
 impl CommandKind {
@@ -230,6 +240,7 @@ impl CommandKind {
             Self::Application { .. } => "Application",
             Self::Quicklink { .. } => "Quicklink",
             Self::Builtin(_) => "Built-in",
+            Self::Feature { .. } => "Feature",
         }
     }
 
@@ -238,7 +249,7 @@ impl CommandKind {
         match self {
             Self::Application { path } => Some(path),
             Self::Quicklink { url } => Some(url),
-            Self::Builtin(_) => None,
+            Self::Builtin(_) | Self::Feature { .. } => None,
         }
     }
 }
@@ -454,6 +465,20 @@ mod tests {
         assert_eq!(command.alias, None);
         assert_eq!(command.kind.label(), "Application");
         assert_eq!(command.kind.target(), Some("demo.exe"));
+    }
+
+    #[test]
+    fn feature_kind_is_namespaced_and_has_no_raw_target() {
+        let command = Command::new(
+            CommandId::from_parts("snippet", "greeting").unwrap(),
+            "Greeting",
+            CommandKind::Feature {
+                namespace: "snippet".into(),
+            },
+        );
+        assert_eq!(command.kind.label(), "Feature");
+        assert_eq!(command.kind.target(), None);
+        assert_eq!(command.id.namespace(), "snippet");
     }
 
     #[test]
