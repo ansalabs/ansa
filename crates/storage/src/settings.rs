@@ -40,16 +40,22 @@ pub enum SettingKey {
     LaunchMode,
     /// Maximum number of rendered results.
     MaximumResults,
+    /// Whether clipboard capture is paused.
+    ClipboardPaused,
+    /// Whether clipboard private mode is enabled.
+    ClipboardPrivate,
 }
 
 impl SettingKey {
     /// Every supported key, useful for diagnostics and tests.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Hotkey,
         Self::AliasPrefix,
         Self::Theme,
         Self::LaunchMode,
         Self::MaximumResults,
+        Self::ClipboardPaused,
+        Self::ClipboardPrivate,
     ];
 
     /// Stable database key.
@@ -61,6 +67,8 @@ impl SettingKey {
             Self::Theme => "theme",
             Self::LaunchMode => "launch_mode",
             Self::MaximumResults => "maximum_results",
+            Self::ClipboardPaused => "clipboard_paused",
+            Self::ClipboardPrivate => "clipboard_private",
         }
     }
 
@@ -82,6 +90,7 @@ impl SettingKey {
             Self::Theme => SettingValue::Theme(Theme::System),
             Self::LaunchMode => SettingValue::LaunchMode(LaunchMode::Toggle),
             Self::MaximumResults => SettingValue::MaximumResults(50),
+            Self::ClipboardPaused | Self::ClipboardPrivate => SettingValue::Bool(false),
         }
     }
 
@@ -92,6 +101,7 @@ impl SettingKey {
             (Self::AliasPrefix, SettingValue::AliasPrefix(text)) => validate_alias(text),
             (Self::Theme, SettingValue::Theme(_)) => Ok(()),
             (Self::LaunchMode, SettingValue::LaunchMode(_)) => Ok(()),
+            (Self::ClipboardPaused | Self::ClipboardPrivate, SettingValue::Bool(_)) => Ok(()),
             (Self::MaximumResults, SettingValue::MaximumResults(limit)) => {
                 if (1..=500).contains(limit) {
                     Ok(())
@@ -124,6 +134,8 @@ pub enum SettingValue {
     LaunchMode(LaunchMode),
     /// Bounded result count.
     MaximumResults(u32),
+    /// Boolean feature preference.
+    Bool(bool),
 }
 
 /// Result of reading a setting.

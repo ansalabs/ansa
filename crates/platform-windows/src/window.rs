@@ -29,7 +29,8 @@ use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -189,7 +190,11 @@ pub fn list_windows() -> Result<Vec<NativeWindow>, NativeWindowError> {
     let _ = unsafe { EnumWindows(Some(enum_window), LPARAM(state as isize)) };
 
     for window in &mut windows {
-        window.display = display_index_for_bounds(window.bounds, &monitors);
+        // A minimized window reports an off-screen iconic rectangle, so the
+        // bounds intersection cannot identify its monitor. Fall back to the
+        // window handle, which Windows still assigns to the nearest display.
+        window.display = display_index_for_bounds(window.bounds, &monitors)
+            .or_else(|| display_index_for_window(window.id, &monitors));
         window.focused = is_same_window(foreground, window.id);
         window.state = observed_state(window.id, window.bounds, &monitors);
     }
@@ -526,6 +531,17 @@ unsafe extern "system" fn enum_monitor(
 
 fn display_index_for_bounds(bounds: NativeBounds, monitors: &[MonitorRecord]) -> Option<u32> {
     best_monitor_index(bounds, monitors).map(|index| index as u32)
+}
+
+fn display_index_for_window(id: u64, monitors: &[MonitorRecord]) -> Option<u32> {
+    let hwnd = HWND(id as usize as *mut c_void);
+    // SAFETY: the id came from a live enumeration; MonitorFromWindow is a
+    // read-only query and returns NULL only when no monitor can be resolved.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    monitors
+        .iter()
+        .position(|record| record.handle == monitor)
+        .map(|index| index as u32)
 }
 
 fn best_monitor_index(bounds: NativeBounds, monitors: &[MonitorRecord]) -> Option<usize> {

@@ -612,6 +612,7 @@ fn setting_label(value: &SettingValue) -> String {
         SettingValue::Theme(theme) => format!("{theme:?}").to_lowercase(),
         SettingValue::LaunchMode(mode) => format!("{mode:?}").to_lowercase(),
         SettingValue::MaximumResults(limit) => limit.to_string(),
+        SettingValue::Bool(value) => value.to_string(),
     }
 }
 

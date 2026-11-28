@@ -108,8 +108,8 @@ mod tests {
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].command.id.as_str(), "snippet:greeting");
         assert!(
-            matches[0].command.kind.label().eq("Feature"),
-            "feature commands keep their kind"
+            matches[0].command.kind.label().eq("Snippet"),
+            "feature commands keep their namespace label"
         );
     }
 

@@ -240,7 +240,13 @@ impl CommandKind {
             Self::Application { .. } => "Application",
             Self::Quicklink { .. } => "Quicklink",
             Self::Builtin(_) => "Built-in",
-            Self::Feature { .. } => "Feature",
+            Self::Feature { namespace } => match namespace.as_str() {
+                "clipboard" => "Clipboard",
+                "snippet" => "Snippet",
+                "script" => "Script",
+                "window" => "Window",
+                _ => "Feature",
+            },
         }
     }
 
@@ -476,9 +482,25 @@ mod tests {
                 namespace: "snippet".into(),
             },
         );
-        assert_eq!(command.kind.label(), "Feature");
+        assert_eq!(command.kind.label(), "Snippet");
         assert_eq!(command.kind.target(), None);
         assert_eq!(command.id.namespace(), "snippet");
+
+        for (namespace, label) in [
+            ("clipboard", "Clipboard"),
+            ("snippet", "Snippet"),
+            ("script", "Script"),
+            ("window", "Window"),
+            ("other", "Feature"),
+        ] {
+            assert_eq!(
+                CommandKind::Feature {
+                    namespace: namespace.to_owned()
+                }
+                .label(),
+                label
+            );
+        }
     }
 
     #[test]

@@ -23,6 +23,7 @@ use ansa_platform_api::window::perform_window_action;
 use ansa_platform_api::window::{WindowAction, WindowInfo, list_windows};
 use ansa_scripts::{RunId, ScriptEvent, ScriptId, ScriptLibrary, ScriptRunner};
 use ansa_snippets::{PlaceholderContext, SnippetId, SnippetLibrary, expand_placeholders};
+use ansa_storage::{SettingKey, SettingValue};
 use gpui::{ClipboardItem, Context, Window};
 
 use crate::views::clipboard::{ClipboardAction, ClipboardMode, ClipboardRow, ClipboardStatus};
@@ -75,7 +76,7 @@ impl FeatureKind {
     pub(crate) fn hint(self) -> &'static str {
         match self {
             Self::Clipboard => {
-                "Enter inserts (copy-only fallback) · Ctrl+Shift+C copies · clear, pause, resume, private, delete <id>"
+                "Enter inserts (copy-only fallback) · Ctrl+Shift+C copies · pin, delete (selected), clear, pause, resume, private on|off, delete <id>"
             }
             Self::Snippets => {
                 "Enter inserts · Ctrl+Shift+C copies · new <name> :: <body> · delete <name>"
@@ -421,7 +422,14 @@ impl crate::Launcher {
         if !self.local.clipboard_attempted {
             self.local.clipboard_attempted = true;
             match driver.open_clipboard(ansa_clipboard::CapturePolicy::default()) {
-                Ok(service) => self.local.clipboard = Some(service),
+                Ok(mut service) => {
+                    // Pause/private are persisted so a clipboard item copied
+                    // while private mode was on cannot be captured merely
+                    // because the process restarted.
+                    service.set_paused(clipboard_flag(driver, SettingKey::ClipboardPaused));
+                    service.set_private_mode(clipboard_flag(driver, SettingKey::ClipboardPrivate));
+                    self.local.clipboard = Some(service);
+                }
                 Err(error) => self.local.warning = Some(error.to_string()),
             }
         }
@@ -661,7 +669,11 @@ impl crate::Launcher {
                     self.reset_root_to_feature(FeatureKind::Scripts, window, cx);
                     return;
                 }
-                self.run_script(command.id.local(), cx);
+                // Global search should show the same streamed console as the
+                // scripts mode, so open the mode before starting the run.
+                let id = command.id.local().to_owned();
+                self.reset_root_to_feature(FeatureKind::Scripts, window, cx);
+                self.run_script(&id, cx);
             }
             "window" => {
                 if command.id.as_str() == ansa_alpha::WINDOW_MANAGE_COMMAND_ID {
@@ -739,6 +751,7 @@ impl crate::Launcher {
                         "Clipboard capture resumed".to_owned()
                     };
                 }
+                self.persist_clipboard_flag(SettingKey::ClipboardPaused, paused);
                 self.refresh_clipboard_rows("");
                 self.rebuild_feature_providers();
                 cx.notify();
@@ -754,6 +767,7 @@ impl crate::Launcher {
                         "Private mode off".to_owned()
                     };
                 }
+                self.persist_clipboard_flag(SettingKey::ClipboardPrivate, private);
                 self.refresh_clipboard_rows("");
                 self.rebuild_feature_providers();
                 cx.notify();
@@ -761,20 +775,52 @@ impl crate::Launcher {
             }
             _ => {}
         }
+        if command == "pin" || command == "unpin" {
+            let action = match self.local.mode.as_mut() {
+                Some(FeatureMode::Clipboard(mode)) => mode.toggle_pin(),
+                _ => None,
+            };
+            if let Some(ClipboardAction::Pin { id, pinned }) = action {
+                let changed = self
+                    .local
+                    .clipboard
+                    .as_mut()
+                    .and_then(|service| service.pin(id, pinned).ok())
+                    .unwrap_or(false);
+                self.status = if changed {
+                    format!(
+                        "Clipboard item {id} {}",
+                        if pinned { "pinned" } else { "unpinned" }
+                    )
+                } else {
+                    format!("Clipboard item {id} was not found")
+                };
+                self.refresh_clipboard_rows("");
+                self.rebuild_feature_providers();
+                cx.notify();
+                return;
+            }
+        }
+        if command == "delete" {
+            let action = match self.local.mode.as_mut() {
+                Some(FeatureMode::Clipboard(mode)) => mode.delete_selected(),
+                _ => None,
+            };
+            if let Some(ClipboardAction::Delete { id }) = action {
+                self.delete_clipboard_item(id);
+                self.refresh_clipboard_rows("");
+                self.rebuild_feature_providers();
+                cx.notify();
+                return;
+            }
+            self.status = "Select a clipboard item to delete".to_owned();
+            cx.notify();
+            return;
+        }
         if let Some(rest) = command.strip_prefix("delete ")
             && let Ok(id) = rest.trim().parse::<u64>()
         {
-            let deleted = self
-                .local
-                .clipboard
-                .as_mut()
-                .and_then(|service| service.delete(id).ok())
-                .unwrap_or(false);
-            self.status = if deleted {
-                format!("Deleted clipboard item {id}")
-            } else {
-                format!("Clipboard item {id} was not found")
-            };
+            self.delete_clipboard_item(id);
             self.refresh_clipboard_rows("");
             self.rebuild_feature_providers();
             cx.notify();
@@ -787,6 +833,20 @@ impl crate::Launcher {
         if let Some(ClipboardAction::Insert { id }) = action {
             self.clipboard_action(id, true, cx);
         }
+    }
+
+    fn delete_clipboard_item(&mut self, id: u64) {
+        let deleted = self
+            .local
+            .clipboard
+            .as_mut()
+            .and_then(|service| service.delete(id).ok())
+            .unwrap_or(false);
+        self.status = if deleted {
+            format!("Deleted clipboard item {id}")
+        } else {
+            format!("Clipboard item {id} was not found")
+        };
     }
 
     fn clipboard_action(&mut self, id: u64, insert: bool, cx: &mut Context<Self>) {
@@ -956,6 +1016,18 @@ impl crate::Launcher {
             input.replace_text_in_range(Some(0..length), &text, window, cx);
         });
         cx.notify();
+    }
+
+    fn persist_clipboard_flag(&self, key: SettingKey, value: bool) {
+        let Some(driver) = self.driver.as_ref() else {
+            return;
+        };
+        let revision = driver
+            .get_setting(key)
+            .ok()
+            .flatten()
+            .and_then(|snapshot| snapshot.revision);
+        let _ = driver.set_setting(key, &SettingValue::Bool(value), revision);
     }
 
     fn status_for_outcome(&self, outcome: &InsertionOutcome, subject: &str) -> String {
@@ -1396,6 +1468,13 @@ impl crate::Launcher {
     }
 }
 
+fn clipboard_flag(driver: &ansa_alpha::DailyDriver, key: SettingKey) -> bool {
+    matches!(
+        driver.get_setting(key),
+        Ok(Some(snapshot)) if matches!(snapshot.value, SettingValue::Bool(true))
+    )
+}
+
 fn script_console_event(event: &ScriptEvent) -> Option<ScriptConsoleEvent> {
     match event {
         ScriptEvent::Started => None,
@@ -1454,6 +1533,30 @@ mod tests {
         assert!(rows[0].selected);
         assert!(rows[0].subtitle.contains("Code"));
         assert!(rows[0].subtitle.contains("pinned"));
+    }
+
+    #[test]
+    fn persisted_clipboard_flags_are_read_back() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let driver =
+            ansa_alpha::DailyDriver::open_storage_only(directory.path()).expect("open driver");
+        assert!(!clipboard_flag(&driver, SettingKey::ClipboardPrivate));
+        driver
+            .set_setting(
+                SettingKey::ClipboardPrivate,
+                &SettingValue::Bool(true),
+                None,
+            )
+            .expect("persist private");
+        driver
+            .set_setting(
+                SettingKey::ClipboardPaused,
+                &SettingValue::Bool(false),
+                None,
+            )
+            .expect("persist pause");
+        assert!(clipboard_flag(&driver, SettingKey::ClipboardPrivate));
+        assert!(!clipboard_flag(&driver, SettingKey::ClipboardPaused));
     }
 
     #[test]

@@ -75,9 +75,11 @@ Inline commands avoid a half-built multi-field editor:
   updates. Corrupt or duplicate records are skipped and reported.
 - Clipboard history is sealed through the vault in
   `<data-dir>/clipboard-history`. A UI-thread timer polls every 700 ms while the
-  launcher runs (never in fixture/smoke runs). `pause` and `private` are session
-  flags; private mode replaces the provider snapshot with the management command
-  only, so stale previews cannot leak through global search.
+  launcher runs (never in fixture/smoke runs). `pause` and `private` are stored
+  in revisioned settings and re-applied before the first poll, so a restart
+  cannot capture the clipboard item that was copied while private mode was on.
+  Private mode replaces the provider snapshot with the management command only,
+  so stale previews cannot leak through global search.
 - Insertion always copies first through the shared checked transaction. A
   captured Windows target enables the automatic attempt; without a target (and
   on macOS/Linux where the host reports unsupported) the shell writes the copy

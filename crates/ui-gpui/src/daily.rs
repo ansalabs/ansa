@@ -312,6 +312,7 @@ fn describe_setting_value(value: &SettingValue) -> String {
         SettingValue::LaunchMode(LaunchMode::Toggle) => "toggle".to_owned(),
         SettingValue::LaunchMode(LaunchMode::Show) => "show".to_owned(),
         SettingValue::MaximumResults(limit) => limit.to_string(),
+        SettingValue::Bool(value) => value.to_string(),
     }
 }
 
