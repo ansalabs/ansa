@@ -33,6 +33,7 @@ mod error;
 mod feature_registry;
 mod harness;
 mod records;
+mod snippets;
 
 pub use catalog::{
     CATALOG_PROVIDER_NAME, CATALOG_PROVIDER_PRIORITY, CatalogComposition, CatalogSearchProvider,
@@ -56,6 +57,7 @@ pub use records::{
     AGENT_CONVERSATION_RECORD_KIND, FeatureRecordKind, MCP_SERVER_RECORD_KIND, SCRIPT_RECORD_KIND,
     SNIPPET_RECORD_KIND,
 };
+pub use snippets::SnippetService;
 
 /// Version of the alpha composition crate.
 pub const ALPHA_VERSION: &str = env!("CARGO_PKG_VERSION");
