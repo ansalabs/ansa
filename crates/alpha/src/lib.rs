@@ -30,9 +30,11 @@ mod catalog;
 mod coordinator;
 mod daily_driver;
 mod error;
+mod feature_provider;
 mod feature_registry;
 mod harness;
 mod records;
+mod snippet_provider;
 mod snippets;
 
 pub use catalog::{
@@ -46,6 +48,7 @@ pub use daily_driver::{
     OnboardingInfo, QUICKLINK_RECORD_ID, QUICKLINK_RECORD_KIND, VAULT_DIR, emoji_info,
 };
 pub use error::AlphaError;
+pub use feature_provider::FeatureCommandProvider;
 pub use feature_registry::{
     CommandHandler, CommandPreview, FeatureError, FeatureRegistry, HandlerOutcome, SearchProvider,
     SearchQuery, SearchResult, build_registry,
@@ -56,6 +59,10 @@ pub use harness::{
 pub use records::{
     AGENT_CONVERSATION_RECORD_KIND, FeatureRecordKind, MCP_SERVER_RECORD_KIND, SCRIPT_RECORD_KIND,
     SNIPPET_RECORD_KIND,
+};
+pub use snippet_provider::{
+    SNIPPET_MANAGE_COMMAND_ID, SNIPPET_PROVIDER_NAME, SNIPPET_PROVIDER_PRIORITY, snippet_commands,
+    snippet_provider,
 };
 pub use snippets::SnippetService;
 
