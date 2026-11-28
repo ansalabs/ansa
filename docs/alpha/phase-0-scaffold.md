@@ -48,6 +48,12 @@ edit.
 `crates/alpha/src/feature_registry.rs`
 
 ```rust
+pub struct SearchQuery<'a> {
+    pub text: &'a str,
+    pub limit: usize,
+    pub signals: &'a SearchSignals,
+}
+
 pub trait SearchProvider {
     fn name(&self) -> &str;
     fn priority(&self) -> i32;
@@ -57,6 +63,12 @@ pub trait SearchProvider {
 }
 ```
 
+`SearchSignals` is `ansa_search::SearchSignals`. The caller owns the snapshot;
+a provider may read favorites/usage/recency but must not mutate it or retain it.
+This keeps private mode effective for every provider and avoids hidden globals.
+`FeatureRegistry::search` is the diagnostic/CLI entry point with empty signals;
+the launcher uses `FeatureRegistry::search_with(text, signals, limit)`.
+
 Rules:
 
 - `priority` is ascending; lower runs first. Ties break by `name`.
@@ -64,6 +76,13 @@ Rules:
 - Results keep provider order. The registry only de-duplicates command
   identities and applies the caller's limit.
 - Provider results are bounded by `query.limit`.
+- Registering a provider with an existing name replaces it, so a catalog
+  refresh cannot accumulate stale providers. Handler and tool registration
+  already followed this rule.
+- The first provider is `CatalogSearchProvider` (`name = "catalog"`,
+  `priority = 0`, always ready). It owns an in-memory `CatalogIndex` and ranks
+  the composed command catalog; it is the reference implementation for later
+  clipboard, snippet and script providers.
 
 ### `CommandHandler`
 

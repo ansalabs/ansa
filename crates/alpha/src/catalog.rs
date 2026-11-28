@@ -15,8 +15,117 @@ use ansa_platform_windows::AppEntry;
 use ansa_quicklinks::{
     Library, OpenPolicy, Opener, OpenerAvailability, OpenerProbe, StaticOpenerProbe, TargetKind,
 };
+use ansa_search::{CatalogIndex, MatchQuality, MatchTier};
 
 use crate::error::AlphaError;
+use crate::feature_registry::{SearchProvider, SearchQuery, SearchResult as ProviderSearchResult};
+
+/// Stable provider name for the composed command catalog.
+pub const CATALOG_PROVIDER_NAME: &str = "catalog";
+
+/// Providers with a lower priority run first. The catalog is the baseline.
+pub const CATALOG_PROVIDER_PRIORITY: i32 = 0;
+
+/// The catalog as a [`SearchProvider`].
+///
+/// The shell registers one instance and replaces it whenever the catalog
+/// changes. Ranking uses the caller's read-only [`ansa_search::SearchSignals`]
+/// snapshot, so favorites, usage and recency keep working without hidden
+/// global state, and private mode is honoured the same way as the engine.
+///
+/// `query.limit` bounds both matching work and returned rows. The provider
+/// never performs I/O and never logs the query.
+pub struct CatalogSearchProvider {
+    commands: Vec<Command>,
+    index: CatalogIndex,
+}
+
+impl CatalogSearchProvider {
+    /// Builds a provider from a composed catalog snapshot.
+    pub fn new(commands: Vec<Command>) -> Self {
+        let index = CatalogIndex::new(&commands);
+        Self { commands, index }
+    }
+
+    /// Builds a provider by cloning an existing slice.
+    pub fn from_commands(commands: &[Command]) -> Self {
+        Self::new(commands.to_vec())
+    }
+
+    /// The exact commands this provider ranks.
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+
+    /// Replaces the catalog snapshot in place and rebuilds the index.
+    pub fn replace_catalog(&mut self, commands: Vec<Command>) {
+        self.index = CatalogIndex::new(&commands);
+        self.commands = commands;
+    }
+
+    /// Ranks and converts to the provider result type.
+    ///
+    /// The conversion is explicit so the score contract stays visible: the
+    /// registry merges provider order, and `score` is only meaningful within
+    /// this provider.
+    pub fn rank(
+        &self,
+        text: &str,
+        signals: &ansa_search::SearchSignals,
+        limit: usize,
+    ) -> Vec<ProviderSearchResult> {
+        self.index
+            .rank_bounded(&self.commands, text, signals, limit)
+            .into_iter()
+            .map(|result| {
+                ProviderSearchResult::new(
+                    result.command.clone(),
+                    provider_score(result.tier, result.quality),
+                )
+            })
+            .collect()
+    }
+}
+
+impl SearchProvider for CatalogSearchProvider {
+    fn name(&self) -> &str {
+        CATALOG_PROVIDER_NAME
+    }
+
+    fn priority(&self) -> i32 {
+        CATALOG_PROVIDER_PRIORITY
+    }
+
+    fn ready(&self) -> bool {
+        // The snapshot is in memory and complete at construction time.
+        true
+    }
+
+    fn query(&self, query: SearchQuery<'_>) -> Vec<ProviderSearchResult> {
+        self.rank(query.text, query.signals, query.limit)
+    }
+}
+
+/// Maps the documented tier/quality ordering onto a larger-is-better score.
+///
+/// Tier dominates; quality only breaks ties inside a tier. The exact numeric
+/// value is provider-local and must not be compared across providers.
+fn provider_score(tier: MatchTier, quality: MatchQuality) -> u32 {
+    let base: u32 = match tier {
+        MatchTier::ExactAlias => 6_000_000,
+        MatchTier::ExactTitle => 5_000_000,
+        MatchTier::TitlePrefix => 4_000_000,
+        MatchTier::Token => 3_000_000,
+        MatchTier::Fuzzy => 2_000_000,
+        MatchTier::Fallback => 1_000_000,
+    };
+    let penalty = u32::from(quality.field)
+        .saturating_mul(100_000)
+        .saturating_add((quality.start.min(99_999) as u32).saturating_mul(10))
+        .saturating_add(quality.span.min(999) as u32)
+        .saturating_add(quality.gaps.min(999) as u32);
+    base.saturating_sub(penalty)
+}
 
 /// One bounded emoji result with its licensed dataset metadata available from
 /// [`crate::emoji_info`].
@@ -388,5 +497,153 @@ pub fn search_catalog(
                 emoji,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ansa_search::{SearchSignals, rank_bounded};
+
+    fn command(id: &str, title: &str) -> Command {
+        Command::new(
+            CommandId::parse(id).expect("test command id"),
+            title,
+            CommandKind::Builtin(BuiltinCommand::About),
+        )
+    }
+
+    fn ids(results: &[ProviderSearchResult]) -> Vec<&str> {
+        results
+            .iter()
+            .map(|result| result.command.id.as_str())
+            .collect()
+    }
+
+    fn corpus() -> Vec<Command> {
+        let mut settings = command("app:settings", "Settings");
+        settings.alias = Some("prefs".into());
+
+        let mut terminal = command("app:terminal", "Windows Terminal");
+        terminal.keywords = vec!["console".into(), "shell".into()];
+
+        vec![
+            settings,
+            terminal,
+            command("app:term", "Term"),
+            command("app:terminal-prefix", "Terminal"),
+            command("app:fuzzy", "The Remote Machine"),
+            command("app:alpha", "Alpha"),
+            command("app:beta", "Beta"),
+        ]
+    }
+
+    #[test]
+    fn provider_identity_priority_and_readiness() {
+        let provider = CatalogSearchProvider::from_commands(&corpus());
+        assert_eq!(provider.name(), CATALOG_PROVIDER_NAME);
+        assert_eq!(provider.priority(), CATALOG_PROVIDER_PRIORITY);
+        assert!(provider.ready());
+        assert_eq!(provider.commands().len(), corpus().len());
+    }
+
+    #[test]
+    fn empty_query_returns_bounded_browse_order() {
+        let provider = CatalogSearchProvider::from_commands(&corpus());
+        let signals = SearchSignals::new();
+        let results = provider.rank("", &signals, 100);
+        let expected: Vec<&str> = rank_bounded(provider.commands(), "", &signals, 100)
+            .iter()
+            .map(|result| result.command.id.as_str())
+            .collect();
+        assert_eq!(ids(&results), expected);
+        assert_eq!(results.len(), provider.commands().len());
+    }
+
+    #[test]
+    fn query_limit_is_honoured_including_zero() {
+        let provider = CatalogSearchProvider::from_commands(&corpus());
+        let signals = SearchSignals::new();
+        assert!(provider.rank("", &signals, 0).is_empty());
+        assert!(provider.rank("term", &signals, 0).is_empty());
+        assert_eq!(provider.rank("", &signals, 1).len(), 1);
+        assert_eq!(provider.rank("term", &signals, 2).len(), 2);
+        let all = provider.rank("", &signals, usize::MAX);
+        assert_eq!(provider.rank("", &signals, all.len()).len(), all.len());
+    }
+
+    #[test]
+    fn exact_ranks_before_prefix_before_fuzzy() {
+        let provider = CatalogSearchProvider::from_commands(&[
+            command("app:fuzzy", "The Remote Machine"),
+            command("app:prefix", "Terminal"),
+            command("app:exact", "Term"),
+        ]);
+        let results = provider.rank("term", &SearchSignals::new(), 10);
+        assert_eq!(ids(&results), vec!["app:exact", "app:prefix", "app:fuzzy"]);
+    }
+
+    #[test]
+    fn alias_matches_a_command() {
+        let provider = CatalogSearchProvider::from_commands(&corpus());
+        let results = provider.rank("prefs", &SearchSignals::new(), 10);
+        assert_eq!(ids(&results), vec!["app:settings"]);
+    }
+
+    #[test]
+    fn favorites_reorder_only_within_a_tier() {
+        let commands = vec![
+            command("app:exact", "Term"),
+            command("app:fuzzy", "The Remote Machine"),
+        ];
+        let provider = CatalogSearchProvider::from_commands(&commands);
+        let mut signals = SearchSignals::new();
+        signals.set_favorite(&commands[1].id, true);
+
+        // The favorite fuzzy match cannot cross above the exact title.
+        let results = provider.rank("term", &signals, 10);
+        assert_eq!(ids(&results), vec!["app:exact", "app:fuzzy"]);
+
+        // Within the browse tier, the favorite does move first.
+        let results = provider.rank("", &signals, 10);
+        assert_eq!(ids(&results), vec!["app:fuzzy", "app:exact"]);
+    }
+
+    #[test]
+    fn returned_commands_match_search_rank_bounded_on_the_same_corpus() {
+        let provider = CatalogSearchProvider::from_commands(&corpus());
+        let mut signals = SearchSignals::new();
+        signals.set_favorite(&provider.commands()[0].id, true);
+        signals.record_use(&provider.commands()[1].id);
+
+        for text in ["", "term", "prefs", "console", "zzzz", "The Remote Machine"] {
+            for limit in [0usize, 1, 2, 100] {
+                let expected: Vec<&str> = rank_bounded(provider.commands(), text, &signals, limit)
+                    .iter()
+                    .map(|result| result.command.id.as_str())
+                    .collect();
+                assert_eq!(
+                    ids(&provider.rank(text, &signals, limit)),
+                    expected,
+                    "text {text:?}, limit {limit}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replace_catalog_rebuilds_the_index() {
+        let mut provider = CatalogSearchProvider::from_commands(&corpus());
+        let replacement = vec![command("app:replacement", "Replacement App")];
+        provider.replace_catalog(replacement);
+
+        let signals = SearchSignals::new();
+        assert_eq!(provider.commands().len(), 1);
+        assert_eq!(
+            ids(&provider.rank("replacement", &signals, 10)),
+            vec!["app:replacement"]
+        );
+        // The old indexed entries are gone rather than lingering.
+        assert!(provider.rank("settings", &signals, 10).is_empty());
     }
 }

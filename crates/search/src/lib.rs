@@ -20,7 +20,9 @@
 //!
 //! `rank` scans the supplied in-memory catalog. `rank_bounded` caps the returned
 //! output; callers with very large catalogs should use it and treat catalog size
-//! as an explicit budget.
+//! as an explicit budget. [`CatalogIndex`] precomputes normalized fields once per
+//! catalog so repeated queries skip that work; both free functions are thin
+//! wrappers over it and produce identical ordering.
 //!
 //! All text handling is Unicode scalar-value based. Nothing slices strings by
 //! byte offset, so multi-byte titles, aliases and queries are safe.
@@ -434,7 +436,7 @@ fn fuzzy_match(fields: &[(u8, String)], query: &[char]) -> Option<MatchQuality> 
 }
 
 fn evaluate(
-    command: &Command,
+    fields: &[(u8, String)],
     normalized_query: &str,
     query_tokens: &[&str],
     query_chars: &[char],
@@ -443,9 +445,7 @@ fn evaluate(
         return Some((MatchTier::Fallback, MatchQuality::default()));
     }
 
-    let fields = fields(command);
-
-    if exact_alias(&fields, normalized_query) {
+    if exact_alias(fields, normalized_query) {
         return Some((MatchTier::ExactAlias, MatchQuality::default()));
     }
     if fields[0].1 == normalized_query {
@@ -454,10 +454,10 @@ fn evaluate(
     if fields[0].1.starts_with(normalized_query) {
         return Some((MatchTier::TitlePrefix, MatchQuality::default()));
     }
-    if let Some(quality) = token_match(&fields, query_tokens) {
+    if let Some(quality) = token_match(fields, query_tokens) {
         return Some((MatchTier::Token, quality));
     }
-    if let Some(quality) = fuzzy_match(&fields, query_chars) {
+    if let Some(quality) = fuzzy_match(fields, query_chars) {
         return Some((MatchTier::Fuzzy, quality));
     }
     None
@@ -475,11 +475,115 @@ fn compare_results(left: &SearchResult<'_>, right: &SearchResult<'_>) -> Orderin
         .then_with(|| left.command.id.cmp(&right.command.id))
 }
 
-/// Ranks `commands` for `query`.
+/// One command's precomputed, normalized search fields.
+#[derive(Debug, Clone)]
+struct IndexEntry {
+    /// Normalized fields in display-importance order: title, alias, keywords,
+    /// subtitle. This is exactly the list [`fields`] builds on demand.
+    ///
+    /// `fields[0]` is the normalized title and doubles as the deterministic
+    /// `sort_title` secondary key, so no separate copy is stored.
+    fields: Vec<(u8, String)>,
+}
+
+/// A catalog with its normalized fields precomputed once.
 ///
-/// Returns matching commands best-first. An empty query returns every command
-/// in browse order (favorite, capped usage, normalized title, stable id).
-pub fn rank<'a>(
+/// Building an index normalizes every title, alias, keyword and subtitle a
+/// single time. Reusing it across queries removes that work from the ranking
+/// path without changing matching semantics: [`CatalogIndex::rank`] returns the
+/// same order as the free [`rank`] function for the same command slice.
+///
+/// The index is positional. Callers must rebuild it when the catalog changes
+/// (for example via [`CatalogIndex::new`]) and pass the same slice it was built
+/// from. Only the slice length is checked at query time, so an index built from
+/// different commands of the same length cannot be detected. A length mismatch
+/// falls back to a freshly built index instead of panicking.
+#[derive(Debug, Clone, Default)]
+pub struct CatalogIndex {
+    entries: Vec<IndexEntry>,
+}
+
+impl CatalogIndex {
+    /// Precomputes normalized fields for every command in `commands`.
+    pub fn new(commands: &[Command]) -> Self {
+        Self {
+            entries: commands
+                .iter()
+                .map(|command| IndexEntry {
+                    fields: fields(command),
+                })
+                .collect(),
+        }
+    }
+
+    /// Number of indexed commands.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when the index contains no commands.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Ranks `commands` for `query` using the precomputed fields.
+    ///
+    /// `commands` must be the slice this index was built from. If its length
+    /// differs, the call falls back to the free [`rank`] path (which builds a
+    /// matching index) instead of panicking.
+    pub fn rank<'a>(
+        &self,
+        commands: &'a [Command],
+        query: &str,
+        signals: &SearchSignals,
+    ) -> Vec<SearchResult<'a>> {
+        let Some(entries) = self.entries_for(commands) else {
+            return rank(commands, query, signals);
+        };
+        let mut results = collect_results(entries, commands, query, signals);
+        results.sort_by(compare_results);
+        results
+    }
+
+    /// Ranks `commands` for `query` and returns at most `limit` results.
+    ///
+    /// The returned prefix is identical to `rank(..).truncate(limit)`, but only
+    /// the first `limit` matches are ordered when the match set is larger.
+    /// `limit == 0` returns no results. A length mismatch falls back to the
+    /// free [`rank_bounded`] path instead of panicking.
+    pub fn rank_bounded<'a>(
+        &self,
+        commands: &'a [Command],
+        query: &str,
+        signals: &SearchSignals,
+        limit: usize,
+    ) -> Vec<SearchResult<'a>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let Some(entries) = self.entries_for(commands) else {
+            return CatalogIndex::new(commands).rank_bounded(commands, query, signals, limit);
+        };
+        let mut results = collect_results(entries, commands, query, signals);
+        if results.len() > limit {
+            // Total order (every tie ends in the unique command id), so the
+            // selected prefix is exactly the sorted prefix. Only that prefix is
+            // fully sorted below.
+            results.select_nth_unstable_by(limit, compare_results);
+            results.truncate(limit);
+        }
+        results.sort_by(compare_results);
+        results
+    }
+
+    fn entries_for<'a>(&'a self, commands: &[Command]) -> Option<&'a [IndexEntry]> {
+        (self.entries.len() == commands.len()).then_some(self.entries.as_slice())
+    }
+}
+
+/// Scans the indexed catalog and keeps every match, unsorted.
+fn collect_results<'a>(
+    entries: &[IndexEntry],
     commands: &'a [Command],
     query: &str,
     signals: &SearchSignals,
@@ -492,10 +596,13 @@ pub fn rank<'a>(
         .collect();
 
     let mut results = Vec::new();
-    for command in commands {
-        if let Some((tier, quality)) =
-            evaluate(command, &normalized_query, &query_tokens, &query_chars)
-        {
+    for (entry, command) in entries.iter().zip(commands) {
+        if let Some((tier, quality)) = evaluate(
+            &entry.fields,
+            &normalized_query,
+            &query_tokens,
+            &query_chars,
+        ) {
             results.push(SearchResult {
                 command,
                 tier,
@@ -503,30 +610,45 @@ pub fn rank<'a>(
                 favorite: signals.is_favorite(&command.id),
                 usage: signals.usage(&command.id),
                 recency: signals.recency(&command.id),
-                sort_title: normalize(&command.title),
+                sort_title: entry.fields[0].1.clone(),
             });
         }
     }
-
-    results.sort_by(compare_results);
     results
+}
+
+/// Ranks `commands` for `query`.
+///
+/// Returns matching commands best-first. An empty query returns every command
+/// in browse order (favorite, capped usage, normalized title, stable id).
+///
+/// This is a convenience wrapper that builds a fresh [`CatalogIndex`] and
+/// delegates to [`CatalogIndex::rank`]. Reuse the index across queries when
+/// ranking repeatedly.
+pub fn rank<'a>(
+    commands: &'a [Command],
+    query: &str,
+    signals: &SearchSignals,
+) -> Vec<SearchResult<'a>> {
+    CatalogIndex::new(commands).rank(commands, query, signals)
 }
 
 /// Ranks `commands` for `query` and returns at most `limit` results.
 ///
 /// The catalog is still scanned (exact/prefix/token/fuzzy matching is
-/// catalog-sized work), but callers that only need a bounded page can avoid
-/// allocating and sorting more output than they will display. `limit == 0`
-/// returns no results.
+/// catalog-sized work), but callers that only need a bounded page avoid
+/// ordering matches beyond the requested prefix. `limit == 0` returns no
+/// results. The returned prefix is identical to `rank(..).truncate(limit)`.
 pub fn rank_bounded<'a>(
     commands: &'a [Command],
     query: &str,
     signals: &SearchSignals,
     limit: usize,
 ) -> Vec<SearchResult<'a>> {
-    let mut results = rank(commands, query, signals);
-    results.truncate(limit);
-    results
+    if limit == 0 {
+        return Vec::new();
+    }
+    CatalogIndex::new(commands).rank_bounded(commands, query, signals, limit)
 }
 
 #[cfg(test)]
@@ -1084,5 +1206,200 @@ mod tests {
         legacy.record_use(&commands[0].id);
         assert_eq!(legacy.recency(&commands[0].id), 0);
         assert_eq!(legacy.last_used_at(&commands[0].id), None);
+    }
+
+    /// Everything that affects the final order, including the private
+    /// `sort_title` secondary key.
+    #[derive(Debug, PartialEq, Eq)]
+    struct RankedSignature {
+        id: String,
+        tier: MatchTier,
+        quality: MatchQuality,
+        favorite: bool,
+        usage: u32,
+        recency: u32,
+        sort_title: String,
+    }
+
+    fn signature(results: &[SearchResult<'_>]) -> Vec<RankedSignature> {
+        results
+            .iter()
+            .map(|result| RankedSignature {
+                id: result.command.id.as_str().to_owned(),
+                tier: result.tier,
+                quality: result.quality,
+                favorite: result.favorite,
+                usage: result.usage,
+                recency: result.recency,
+                sort_title: result.sort_title.clone(),
+            })
+            .collect()
+    }
+
+    /// A corpus that exercises every tier plus unicode, aliases, keywords and
+    /// subtitles.
+    fn indexed_corpus() -> Vec<Command> {
+        let mut settings = command("app:settings", "Settings");
+        settings.alias = Some("prefs".into());
+
+        let mut terminal = command("app:terminal", "Windows Terminal");
+        terminal.keywords = vec!["console".into(), "shell".into()];
+        terminal.subtitle = Some("Command prompt".into());
+
+        let mut cafe = command("app:cafe", "Café");
+        cafe.alias = Some("coffee".into());
+
+        let mut tokyo = command("app:tokyo", "東京 駅");
+        tokyo.keywords = vec!["rail".into()];
+
+        let rocket = command("app:rocket", "🚀 Launch");
+
+        let mut notes = command("app:notes", "Ideas");
+        notes.keywords = vec!["markdown".into()];
+        notes.subtitle = Some("Open the scratchpad".into());
+
+        let same_a = command("app:same-a", "Same");
+        let same_b = command("app:same-b", "Same");
+        let mut ambiguous = command("app:remote", "The Remote Machine");
+        ambiguous.alias = Some("remote".into());
+
+        vec![
+            settings, terminal, cafe, tokyo, rocket, notes, same_a, same_b, ambiguous,
+        ]
+    }
+
+    fn signals_for(commands: &[Command]) -> SearchSignals {
+        let mut signals = SearchSignals::new();
+        // Favorites and usage on a weak match; recency on a different one.
+        signals.set_favorite(&commands[8].id, true);
+        for _ in 0..5 {
+            signals.record_use(&commands[8].id);
+        }
+        signals.record_use_at(&commands[7].id, 40);
+        signals.record_use_at(&commands[3].id, 100);
+        signals
+    }
+
+    fn assert_index_matches_free(commands: &[Command], query: &str, signals: &SearchSignals) {
+        let index = CatalogIndex::new(commands);
+        let free = rank(commands, query, signals);
+        let indexed = index.rank(commands, query, signals);
+        assert_eq!(signature(&free), signature(&indexed), "query {query:?}");
+
+        for limit in [0usize, 1, 3, 100] {
+            let bounded = index.rank_bounded(commands, query, signals, limit);
+            let expected = &free[..free.len().min(limit)];
+            assert_eq!(
+                signature(&bounded),
+                signature(expected),
+                "query {query:?}, limit {limit}"
+            );
+            assert_eq!(
+                signature(&rank_bounded(commands, query, signals, limit)),
+                signature(&bounded),
+                "free bounded, query {query:?}, limit {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_and_free_paths_agree_across_queries_and_limits() {
+        let commands = indexed_corpus();
+        let signals = SearchSignals::new();
+        for query in [
+            "",
+            "settings",
+            "prefs",
+            "term",
+            "windows term",
+            "wtrm",
+            "CAFÉ",
+            "東京",
+            "🚀",
+            "markdown",
+            "scratchpad",
+            "rail",
+            "same",
+            "zzzz",
+            "termnal",
+            "  Windows--Terminal  ",
+        ] {
+            assert_index_matches_free(&commands, query, &signals);
+        }
+    }
+
+    #[test]
+    fn indexed_and_free_paths_agree_with_favorites_usage_and_recency() {
+        let commands = indexed_corpus();
+        let signals = signals_for(&commands);
+        for query in ["", "term", "same", "The Remote Machine", "markdown"] {
+            assert_index_matches_free(&commands, query, &signals);
+        }
+
+        // Private mode must yield the same agreement with signals inert.
+        let mut private = signals.clone();
+        private.set_private_mode(true);
+        for query in ["", "term", "same"] {
+            assert_index_matches_free(&commands, query, &private);
+        }
+    }
+
+    #[test]
+    fn bounded_limit_zero_and_large_limit_behave_like_rank() {
+        let commands = indexed_corpus();
+        let index = CatalogIndex::new(&commands);
+        let signals = SearchSignals::new();
+
+        assert!(index.rank_bounded(&commands, "", &signals, 0).is_empty());
+        assert!(rank_bounded(&commands, "", &signals, 0).is_empty());
+
+        let all = rank(&commands, "", &signals);
+        assert_eq!(
+            signature(&index.rank_bounded(&commands, "", &signals, 100)),
+            signature(&all)
+        );
+        assert_eq!(index.len(), commands.len());
+        assert!(!index.is_empty());
+    }
+
+    #[test]
+    fn stale_index_length_mismatch_falls_back_safely() {
+        let original = vec![command("app:a", "Alpha"), command("app:b", "Beta")];
+        let index = CatalogIndex::new(&original);
+        assert_eq!(index.len(), 2);
+
+        let replacements = vec![
+            command("app:c", "Gamma"),
+            command("app:d", "Delta"),
+            command("app:e", "Epsilon"),
+        ];
+        let signals = SearchSignals::new();
+        for query in ["", "a", "delta", "zzz"] {
+            let free = rank(&replacements, query, &signals);
+            assert_eq!(
+                signature(&index.rank(&replacements, query, &signals)),
+                signature(&free),
+                "rank fallback, query {query:?}"
+            );
+            for limit in [0usize, 1, 2] {
+                assert_eq!(
+                    signature(&index.rank_bounded(&replacements, query, &signals, limit)),
+                    signature(&free[..free.len().min(limit)]),
+                    "bounded fallback, query {query:?}, limit {limit}"
+                );
+            }
+        }
+
+        // An index built from more commands than are supplied also falls back.
+        let empty: Vec<Command> = Vec::new();
+        assert!(index.rank(&empty, "", &signals).is_empty());
+        assert!(index.rank_bounded(&empty, "", &signals, 3).is_empty());
+
+        let empty_index = CatalogIndex::new(&[]);
+        assert!(empty_index.is_empty());
+        assert_eq!(
+            signature(&empty_index.rank(&original, "", &signals)),
+            signature(&rank(&original, "", &signals))
+        );
     }
 }

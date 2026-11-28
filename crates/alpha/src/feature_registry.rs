@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ansa_domain::Command;
+use ansa_search::SearchSignals;
 use ansa_tools::Tool;
 
 /// An error raised by a feature provider or command handler.
@@ -62,12 +63,18 @@ impl fmt::Display for FeatureError {
 impl std::error::Error for FeatureError {}
 
 /// A bounded query handed to every provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct SearchQuery<'a> {
     /// Raw query text. Providers must not mutate it or log it.
     pub text: &'a str,
     /// Maximum results the provider may return.
     pub limit: usize,
+    /// Read-only ranking signals (favorites, usage, recency).
+    ///
+    /// The launcher owns the signals and passes the current snapshot, so a
+    /// provider never needs a hidden global and private mode is honoured for
+    /// every provider. Providers that do not rank must ignore this field.
+    pub signals: &'a SearchSignals,
 }
 
 /// One result from a search provider.
@@ -188,8 +195,14 @@ impl FeatureRegistry {
         Self::default()
     }
 
-    /// Registers a search provider.
+    /// Registers a search provider, replacing any provider with the same name.
+    ///
+    /// Replacement keeps catalog refreshes idempotent: the shell can rebuild
+    /// the catalog provider with a new snapshot without accumulating stale
+    /// providers that would duplicate work on every query.
     pub fn register_provider(&mut self, provider: impl SearchProvider + 'static) -> &mut Self {
+        let name = provider.name().to_owned();
+        self.providers.retain(|existing| existing.name() != name);
         self.providers.push(Box::new(provider));
         self
     }
@@ -237,9 +250,27 @@ impl FeatureRegistry {
             .map(|tool| tool.as_ref())
     }
 
+    /// Runs every ready provider with no ranking signals.
+    ///
+    /// This is the diagnostic/CLI entry point. The launcher uses
+    /// [`FeatureRegistry::search_with`] so favorites, usage and recency reach
+    /// the catalog provider.
+    pub fn search(&self, text: &str, limit: usize) -> Vec<SearchResult> {
+        self.search_with(text, &SearchSignals::new(), limit)
+    }
+
     /// Runs every ready provider and returns a bounded, de-duplicated result
     /// set in provider-priority order.
-    pub fn search(&self, text: &str, limit: usize) -> Vec<SearchResult> {
+    ///
+    /// `signals` is a read-only snapshot owned by the caller. Providers keep
+    /// their own ordering; the registry only removes duplicate command
+    /// identities and applies `limit`.
+    pub fn search_with(
+        &self,
+        text: &str,
+        signals: &SearchSignals,
+        limit: usize,
+    ) -> Vec<SearchResult> {
         if limit == 0 {
             return Vec::new();
         }
@@ -254,7 +285,11 @@ impl FeatureRegistry {
                 .then_with(|| left.name().cmp(right.name()))
         });
 
-        let query = SearchQuery { text, limit };
+        let query = SearchQuery {
+            text,
+            limit,
+            signals,
+        };
         let mut seen = BTreeSet::new();
         let mut merged = Vec::new();
         for provider in ordered {

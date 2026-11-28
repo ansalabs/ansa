@@ -35,8 +35,9 @@ mod harness;
 mod records;
 
 pub use catalog::{
-    CatalogComposition, EmojiHit, QueryKind, QuicklinkSkipReason, SearchOutcome, SkippedQuicklink,
-    compose_catalog, search_catalog, search_emoji,
+    CATALOG_PROVIDER_NAME, CATALOG_PROVIDER_PRIORITY, CatalogComposition, CatalogSearchProvider,
+    EmojiHit, QueryKind, QuicklinkSkipReason, SearchOutcome, SkippedQuicklink, compose_catalog,
+    search_catalog, search_emoji,
 };
 pub use coordinator::{LOCAL_RANK_PROVIDER, build_coordinator};
 pub use daily_driver::{
