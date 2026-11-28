@@ -30,7 +30,7 @@ cargo run --offline -p ansa-cli -- emoji rocket
 cargo run --offline -p ansa-cli -- alpha-smoke --cycles 1000
 ```
 
-For the debug-only synthetic widget/action test, run `cargo run --locked -p ansa-desktop -- --interaction-smoke-test`. It uses a built-in fixture, runs 47 stages and exits without writing the clipboard or launching another app. It includes synthetic keybindings, input rejection, IME transaction boundaries, appearance toggling, setup navigation, emoji copy-mode parsing and a keyboard-only first/last, Ctrl+N/Ctrl+P and action-panel journey, but is not a physical keyboard, real-IME, screen-reader or focus-restoration test.
+For the debug-only synthetic widget/action test, run `cargo run --locked -p ansa-desktop -- --interaction-smoke-test`. It uses a built-in fixture, runs 54 stages and exits without writing the clipboard, capturing a real clipboard item or launching another app. It includes synthetic keybindings, input rejection, IME transaction boundaries, appearance toggling, setup navigation, emoji copy-mode parsing, the explicit clipboard/snippets/scripts/windows modes and a keyboard-only first/last, Ctrl+N/Ctrl+P and action-panel journey, but is not a physical keyboard, real-IME, screen-reader or focus-restoration test.
 
 On Windows, `pwsh -File scripts/validate.ps1 -NativeSmoke -Offline` runs all local checks against already-downloaded dependencies. Omit `-Offline` when dependencies need fetching.
 
@@ -51,7 +51,9 @@ The default workspace builds the renderer-independent core and CLI. Build the na
 - First-run onboarding state with recoverable shortcut conflicts, permission explanations and JSON persistence.
 - Windows Ctrl+Space summon, with shortcut registration errors shown explicitly.
 - Checked, best-effort Windows focus return on dismissal; no input injection or automatic paste.
-- No query telemetry, cloud calls, extension execution, or clipboard-history capture.
+- No query telemetry, cloud calls or extension execution. Clipboard history is
+  local, vault-sealed and polled only while Ansa runs; it is not uploaded or
+  synced.
 
 The desktop now consumes the `DailyDriver` composition root for persisted quicklinks, a basic `Start Setup` onboarding surface and an explicit `emoji <query>` copy mode. Quicklink authoring, full emoji browsing/variant selection and complete onboarding screens remain follow-up work, and the two-week human dogfooding gate is open; see [`docs/alpha/known-limitations.md`](docs/alpha/known-limitations.md).
 
@@ -96,7 +98,7 @@ and [build/inventory tooling](docs/build/). See the
 [ANS-5/6/7 validation record](docs/foundation-validation-2026-11-17.md) for actual
 checks and outstanding capture, audit, and cross-platform acceptance gaps.
 
-Windows is the first integration target. macOS/Linux native adapters, signed installation, clipboard history UI, file indexing, extension execution and cross-device sync are **not implemented**. Packaged application discovery and classic launch-or-switch exist on Windows; packaged switching remains unsupported, icon extraction exists but desktop icon rendering is not wired, and `CatalogWatcher` is exercised by examples rather than the desktop. Reveal/copy-identity shell APIs exist. Focus return is conservative: exited/changed targets and unrelated foreground windows are left alone; Windows may deny activation, and same-process/thread HWND recycling cannot be completely detected. The desktop still keeps ranking signals in memory. Quicklink authoring, full emoji variant browsing and complete onboarding screens remain follow-up work. The renderer and core remain separable. Screen-reader support, IME behavior on real devices, DPI handling, real foreground switching and performance targets have not passed their release gates. See the blocking [framework accessibility gate](docs/framework-gate.md) before expanding the feature surface.
+Windows is the first natively accepted integration target. macOS/Linux native adapters exist but have not passed native acceptance; signed installation, file indexing, extension execution and cross-device sync are **not implemented**. Clipboard history, snippets, local scripts and window actions have local Phase 2 surfaces; their insertion, script-sandboxing and macOS/X11 window limits are recorded in [the Phase 2 record](docs/alpha/phase-2-local-features.md). Packaged application discovery and classic launch-or-switch exist on Windows; packaged switching remains unsupported, icon extraction exists but desktop icon rendering is not wired, and `CatalogWatcher` is exercised by examples rather than the desktop. Reveal/copy-identity shell APIs exist. Focus return is conservative: exited/changed targets and unrelated foreground windows are left alone; Windows may deny activation, and same-process/thread HWND recycling cannot be completely detected. The desktop still keeps ranking signals in memory. Quicklink authoring, full emoji variant browsing and complete onboarding screens remain follow-up work. The renderer and core remain separable. Screen-reader support, IME behavior on real devices, DPI handling, real foreground switching and performance targets have not passed their release gates. See the blocking [framework accessibility gate](docs/framework-gate.md) before expanding the feature surface.
 
 See [`docs/implementation-status.md`](docs/implementation-status.md) for verification and remaining work, and [`docs/adr/0001-foundation.md`](docs/adr/0001-foundation.md) for the provisional architecture decision.
 
@@ -104,7 +106,7 @@ An independent [newer GPUI accessibility experiment](experiments/gpui-accessibil
 
 ## Layout
 
-`apps/desktop` · `apps/cli` · `crates/{domain,search,core,registry,coordinator,storage,quicklinks,emoji,onboarding,alpha,platform-api,platform-windows,ui-components,ui-gpui}`
+`apps/desktop` · `apps/cli` · `crates/{domain,search,core,registry,coordinator,storage,quicklinks,emoji,onboarding,alpha,platform-api,platform-windows,ui-components,ui-gpui,clipboard,snippets,scripts}`
 
 ## License
 
