@@ -5,10 +5,12 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
 
 ## Platform and packaging
 
-- **Windows only.** Discovery, launch, switch, focus capture/restore, packaged
-  application enumeration and the global hotkey live in
-  `ansa-platform-windows`. macOS, Linux and other platforms report these
-  capabilities as unsupported; the alpha does not run there.
+- **Windows is the only natively accepted desktop.** Discovery, launch, switch,
+  focus capture/restore, packaged application enumeration and the global hotkey
+  live in `ansa-platform-windows`. macOS and Linux adapters exist and are
+  cross-target compile-checked, but their native lifecycle, focus, clipboard,
+  vault and window paths have not been accepted on hardware. Wayland window
+  management is explicitly unsupported.
 - **No installer, uninstaller, auto-update or crash reporting.** Installation is
   a Cargo build/install. Uninstallation is deleting the binary and data
   directory. There is no signed distribution.
@@ -63,10 +65,17 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   available through the CLI/storage APIs, not a desktop settings screen.
 - **No persistence of ranking signals.** Usage counts, recency and favorites are
   not written to storage and reset when the process exits.
-- **No automatic paste.** Calculator results and copied targets go to the
-  clipboard; the user pastes manually. Emoji mode copies the selected grapheme
-  and says "paste manually". The P05 insertion model defaults to copy-only and
-  has no Windows automatic-insertion host in this slice.
+- **Automatic paste is opt-in and unverified.** Clipboard rows and snippets use
+  the shared copy-first transaction. A captured Windows target enables a
+  best-effort automatic attempt, but there is no destination-evidence oracle, so
+  the outcome is reported as `Unverified` at best. macOS and Linux hosts do not
+  implement input insertion and use the copy-only fallback. Emoji mode still
+  copies and says "paste manually".
+- **Local feature surfaces are keyboard modes, not full editors.** Type
+  `clipboard`, `snippets`, `scripts` or `windows`. Snippets and scripts are
+  created with an inline `new <name> :: …` syntax; there is no multi-field
+  editor, tag picker, script console history or mouse-first layout. Agents, MCP
+  and file search remain scaffolds.
 - **External quicklink imports require Ansa to be closed.** The desktop holds
   the single-instance SQLite lock. Run `ansa quicklink import --data-dir <dir>`
   while Ansa is closed, then start Ansa. Refresh only re-reads same-process
@@ -112,13 +121,24 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   clipboard history are sealed with Windows DPAPI. Any same-user process can
   decrypt them; `lock()` is a session gate, not cryptographic re-authentication.
   There is no cross-user/machine recovery or backup migration yet.
-- **Clipboard capture has no UI and no live listener.** P04 is a model plus
-  Windows text/file-list adapter; image capture is unsupported, heuristics are
-  not proof of sensitivity, and pause/private mode is session-only. A future
-  P06 UI is required for browsing/search.
-- **Automatic insertion is not production-wired.** P05 has the target and
-  clipboard-ownership transaction, but no Windows `SendInput` host; `Inserted`
-  is only fake-host tested. Copy-only is the real path.
+- **Clipboard capture is a poll, not an OS listener.** History has a searchable
+  UI and a 700 ms UI-thread poll. There is no platform clipboard event stream,
+  no image capture, and file-list insertion is unsupported. Heuristics are not
+  proof of sensitivity; pause and private mode are session-only and are not
+  persisted across restarts.
+- **Insertion evidence is incomplete.** A Windows clipboard/target/`SendInput`
+  host exists, but no destination oracle confirms that text arrived. The
+  transaction therefore reports `Inserted` only in fake-host tests; production
+  outcomes are copy fallback or `Unverified`. Real end-to-end paste acceptance
+  has not been run.
+- **Scripts are trusted local code, not sandboxed.** They run with the user's
+  privileges. Windows cancellation uses a job object with a reported
+  `taskkill`/direct-child fallback; the Unix process-group path is compile-only
+  here. A process that deliberately escapes the job/group may survive.
+- **macOS/X11 window actions are compile-checked only.** Focus and placement
+  depend on Automation/Accessibility permission (macOS) or window-manager
+  cooperation (X11); denial or an unconfirmed result is reported instead of
+  retried. Wayland returns unsupported.
 - **External quicklink imports cannot run while Ansa is live** because of the
   single-instance storage lock. Import with Ansa closed, then start it.
 

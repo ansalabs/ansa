@@ -293,12 +293,15 @@ name = "ansa-ui-gpui"
 version = "0.1.0"
 dependencies = [
  "ansa-alpha",
+ "ansa-clipboard",
  "ansa-core",
  "ansa-domain",
  "ansa-onboarding",
  "ansa-platform-api",
  "ansa-platform-windows",
  "ansa-quicklinks",
+ "ansa-scripts",
+ "ansa-snippets",
  "ansa-storage",
  "ansa-ui-components",
  "async-channel 2.5.0",

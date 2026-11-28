@@ -4,7 +4,10 @@ This directory records the Phase 1 daily-launcher alpha for ANS-23. It is an
 integration and dogfooding track, not a release announcement.
 
 The Phase 0 integration scaffold and the frozen provider/handler/tool/paste
-interfaces are documented in [phase-0-scaffold.md](phase-0-scaffold.md).
+interfaces are documented in [phase-0-scaffold.md](phase-0-scaffold.md). Phase 1
+is [phase-1-core-launcher.md](phase-1-core-launcher.md); the Phase 2 local
+features and their evidence are in
+[phase-2-local-features.md](phase-2-local-features.md).
 
 ## What this alpha actually is
 
@@ -49,9 +52,16 @@ already-tested crates:
   quicklinks are omitted and reported by `doctor` with a reason. The opener
   availability check is a static probe; the platform path revalidates at open
   time. The raw template source is never used as a launch target.
+- Type `clipboard`, `snippets`, `scripts` or `windows` for the Phase 2 local
+  feature modes. Clipboard history is vault-sealed and polled while Ansa runs;
+  snippets and scripts persist as revisioned generic records; window actions use
+  the reviewed platform adapters. Every insertion copies first and reports
+  copy-only fallback or unverified insertion truthfully. Agents, MCP, file
+  search and a full snippet/script editor remain scaffolds.
 
-There is no network access, no account, no automatic paste, no installer and no
-feature freeze evidence yet.
+There is no network access, no account, no installer and no feature-freeze
+evidence yet. Automatic paste is opt-in and Windows-only in practice; macOS and
+Linux currently use the copy-only fallback.
 
 ## Build and run from a clean profile
 
@@ -210,10 +220,11 @@ searches licensed emoji, persists onboarding state, routes calculator input,
 executes a registry action through a fake host, reconciles an uncertain
 registry outcome, maps application launch outcomes truthfully in the CLI and UI,
 and survives 1,000 deterministic summon/query/selection cycles with stale-batch
-rejection and bounded queues. The desktop has 32 focused tests and a 47-stage
+rejection and bounded queues. The desktop has 52 focused tests and a 54-stage
 synthetic interaction smoke covering keyboard-only setup, bounded emoji
-navigation, first/last and Ctrl+N/P navigation, action-panel edges and the
-provider-backed no-mouse summon/search/act/dismiss journey. P03/P04 tests cover DPAPI sealing, tamper/wrong-context/lock,
+navigation, first/last and Ctrl+N/P navigation, action-panel edges, the
+provider-backed no-mouse summon/search/act/dismiss journey and the explicit
+clipboard/snippets/scripts/windows modes. P03/P04 tests cover DPAPI sealing, tamper/wrong-context/lock,
 clipboard exclusion filters, quotas, cross-process locking and legacy migration;
 P05 covers the copy-only/policy transaction with a fake host.
 

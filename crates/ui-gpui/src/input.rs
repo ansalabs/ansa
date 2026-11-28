@@ -31,6 +31,7 @@ impl Launcher {
         self.emoji_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.detail = None;
         self.update_emoji();
+        self.update_feature_mode();
         #[cfg(feature = "upstream-candidate")]
         {
             self.selection_announcement = None;

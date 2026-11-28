@@ -151,6 +151,30 @@ action-panel first/last, and a provider-backed keyboard journey.
   asserts `p95 <= 50 ms` for both. These are query/ranking/provider costs, not
   end-to-end input/display latency.
 
+### Phase 2 local features (28 November)
+
+The four local features are recorded in
+[`alpha/phase-2-local-features.md`](alpha/phase-2-local-features.md). Clipboard
+history, snippets, scripts and window actions now register providers, join the
+shared search path and have explicit keyboard modes (`clipboard`, `snippets`,
+`scripts`, `windows`). Snippets and scripts persist through revisioned generic
+records; clipboard history is vault-sealed and polled while the launcher runs.
+All text insertion uses the shared copy-first transaction.
+
+- `cargo test --workspace --locked --offline --no-fail-fast` — every result line
+  passed; focused counts include clipboard 111+2 ignored, snippets 20, scripts
+  17, platform-api 66, platform-windows 144+2 ignored, alpha 30+11+6, UI 52.
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` —
+  exit 0; only the existing `proc-macro-error2` future-incompatibility note.
+- `cargo fmt --all -- --check` — clean.
+- `cargo run --offline -p ansa-desktop -- --smoke-test` — exit 0.
+- `cargo run --offline -p ansa-desktop -- --interaction-smoke-test` — exit 0,
+  **54** stages including explicit clipboard/snippets/scripts/windows modes.
+- The live Windows window-enumeration probe passed when explicitly run with
+  `--ignored`; macOS and X11 window paths were cross-target compile-checked
+  only. Automatic insertion remains unverified without destination evidence,
+  and no real copy→history→paste run has been automated.
+
 ## Required next acceptance work
 
 Latest appearance follow-up: monochrome light/dark palettes and translucency default on.

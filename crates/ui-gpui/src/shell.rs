@@ -68,6 +68,7 @@ pub(crate) struct Launcher {
     pub(crate) emoji_selected: usize,
     pub(crate) emoji_error: Option<String>,
     pub(crate) emoji_scroll: UniformListScrollHandle,
+    pub(crate) local: crate::feature_mode::LocalFeatures,
     pub(crate) _input_subscription: Subscription,
     pub(crate) _action_subscription: Subscription,
     pub(crate) _rejection_subscriptions: Vec<Subscription>,
@@ -140,6 +141,14 @@ impl Launcher {
         registry.register_provider(ansa_alpha::CatalogSearchProvider::new(
             engine.catalog().to_vec(),
         ));
+        registry.register_provider(ansa_alpha::clipboard_provider(&[]));
+        registry.register_provider(ansa_alpha::snippet_provider(
+            &ansa_snippets::SnippetLibrary::new(),
+        ));
+        registry.register_provider(ansa_alpha::script_provider(
+            &ansa_scripts::ScriptLibrary::new(),
+        ));
+        registry.register_provider(ansa_alpha::window_provider(&[]));
         let status = if a11y_fixture {
             format!(
                 "{} built-in commands · accessibility fixture",
@@ -243,6 +252,7 @@ impl Launcher {
             emoji_selected: 0,
             emoji_error: None,
             emoji_scroll: UniformListScrollHandle::new(),
+            local: crate::feature_mode::LocalFeatures::default(),
             _input_subscription: subscription,
             _action_subscription: action_subscription,
             _rejection_subscriptions: rejection_subscriptions,
@@ -365,6 +375,7 @@ impl Launcher {
                         self.engine.hide_root();
                         self.close_actions(window, cx);
                         self.previous_target = None;
+                        self.local.insertion_target = None;
                     }
                     Err(error) => self.status = format!("Cannot hide launcher: {error}"),
                 }
@@ -389,6 +400,7 @@ impl Launcher {
                     self.visible = false;
                     self.engine.hide_root();
                     self.close_actions(window, cx);
+                    self.local.insertion_target = None;
                     // AppKit decides what receives focus next. Hiding the
                     // window does not establish a verified focus restoration.
                     self.native_host.clear_focus();
@@ -478,7 +490,8 @@ impl Launcher {
              Vault: {vault}\n\n\
              Actions: Ctrl+K, type to filter, arrows to select, Enter to act. Alt+Home/End or Ctrl+Home/End jump to the first or last row; Ctrl+N and Ctrl+P move down and up. The whole journey — summon, search, act and dismiss — needs no mouse. Pins and usage signals last only for this process. Tab reaches the footer control.\n\n\
              Quicklinks: enabled static HTTP(S) links use the desktop's URL handler. Required-argument, local-path, unsupported-opener and unresolved-template entries are omitted and reported; raw templates are never launched. To import, close Ansa (it holds the exclusive storage lock), run `ansa quicklink import <file> --data-dir <data-dir>`, then start Ansa. Refresh re-reads in-process persisted state only. Desktop authoring, preview, file reveal, import and export are not implemented.\n\n\
-             Emoji: type emoji followed by a query (for example, emoji smile), then use Up/Down and Enter. Paste manually; insertion and automatic paste are not implemented.\n\n\
+             Emoji: type emoji followed by a query (for example, emoji smile), then use Up/Down and Enter. Paste manually; the emoji path does not insert automatically.\n\n\
+             Local features: type clipboard, snippets, scripts or windows. Up/Down selects, Enter acts (insert/run/focus) and Ctrl+Shift+C copies. Snippets: new <name> :: <body>; scripts: new <name> :: <program> [args] and cancel; windows: append | left/right/top/bottom/center/max/min/restore/next/prev. Clipboard capture is polled while Ansa runs; pause/private/clear are available inside the mode. Insertion copies first and reports copy-only fallback or unverified insertion truthfully.\n\n\
              Calculator: start with = to request arithmetic, units or constants. Bounded length, mass, time and temperature units are supported. Currencies, dates and time zones are not. Enter copies the result.\n\n\
              {persisted}\n\n\
              Persisted preference note: CLI flags control starting appearance. The live shortcut is separate from stored settings. Persisted theme, launch_mode, maximum_results and alias_prefix are shown but not applied; ranking signals are session-only.\n\n\
@@ -785,6 +798,9 @@ impl Launcher {
                     return;
                 }
                 this.driver = driver;
+                this.ensure_local_services();
+                this.refresh_windows();
+                this.rebuild_feature_providers();
                 let icon_sources = _retained_entries
                     .iter()
                     .filter_map(|entry: &AppEntry| {
@@ -994,6 +1010,21 @@ impl Render for Launcher {
         let count = self.engine.results().len();
         let is_emoji = self.emoji_query.is_some();
         let emoji_count = self.emoji_results.len();
+        let feature = self.local.mode.as_ref();
+        let is_feature = feature.is_some();
+        let feature_label = feature.map_or("", |mode| mode.kind().label());
+        let feature_hint = feature.map_or("", |mode| mode.kind().hint());
+        let feature_primary = feature.map_or("", |mode| mode.kind().primary_label());
+        let feature_rows = feature
+            .map(crate::feature_mode::FeatureMode::rows)
+            .unwrap_or_default();
+        let feature_count = feature_rows.len();
+        let feature_status = feature
+            .map(crate::feature_mode::FeatureMode::status)
+            .unwrap_or_default();
+        let feature_console = feature
+            .map(crate::feature_mode::FeatureMode::console)
+            .unwrap_or_default();
         let setup_view = self
             .setup
             .as_ref()
@@ -1065,7 +1096,7 @@ impl Render for Launcher {
         #[cfg(not(feature = "upstream-candidate"))]
         let status_node = status_content;
         let back = self.detail.is_some() || self.setup.is_some();
-        let show_back = back || self.panel.is_some() || is_calculator || is_emoji;
+        let show_back = back || self.panel.is_some() || is_calculator || is_emoji || is_feature;
         let input_focused = self.input.focus_handle(cx).is_focused(window);
         let show_hotkey = !show_back
             && self.engine.query().is_empty()
@@ -1073,7 +1104,7 @@ impl Render for Launcher {
             && window.viewport_size().width >= px(640.);
         let search_back = icon_control("search-back", Icon::Back, palette.subtle, palette)
             .on_click(cx.listener(move |this, _, window, cx| {
-                if (is_calculator || is_emoji) && this.panel.is_none() && !back {
+                if (is_calculator || is_emoji || is_feature) && this.panel.is_none() && !back {
                     if !this.is_composing(cx) {
                         this.input.update(cx, |input, cx| input.clear(window, cx));
                         compat::focus(window, &this.input.focus_handle(cx), cx);
@@ -1092,6 +1123,8 @@ impl Render for Launcher {
                 .then(|| panel.selected())
                 .flatten()
                 .map(|entry| entry.title.clone())
+        } else if is_feature {
+            (!feature_primary.is_empty()).then(|| feature_primary.to_owned())
         } else if is_emoji {
             (emoji_count > 0).then(|| "Copy Emoji".into())
         } else if is_calculator {
@@ -1277,6 +1310,8 @@ impl Render for Launcher {
                         "FIRST-RUN SETUP"
                     } else if self.detail.is_some() {
                         "COMMAND DETAILS"
+                    } else if is_feature {
+                        feature_label
                     } else if is_emoji {
                         "EMOJI"
                     } else if is_calculator {
@@ -1293,6 +1328,8 @@ impl Render for Launcher {
                         )
                     } else if self.detail.is_some() {
                         "Esc to go back".into()
+                    } else if is_feature {
+                        format!("{feature_count} row(s) · {}", feature_status)
                     } else if is_emoji {
                         format!("{emoji_count} emoji · Enter copies · paste manually")
                     } else if is_calculator {
@@ -1506,10 +1543,101 @@ impl Render for Launcher {
                             .aria_label(format!("Cannot calculate: {error}"));
                         el.child(alert)
                     })
+                    .when(is_feature, |el| {
+                        let theme = Palette::new(self.light).theme;
+                        let list = div()
+                            .id("feature-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .px_3()
+                            .py_2()
+                            .children(feature_rows.iter().enumerate().map(|(index, row)| {
+                                let row = row.clone();
+                                let row_id = SharedString::from(format!("feature-row:{index}"));
+                                let selected = row.selected;
+                                div()
+                                    .id(row_id)
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .when(selected, |el| el.bg(theme.surface_raised))
+                                    .hover(|el| el.bg(theme.surface_raised))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(mode) = this.local.mode.as_mut() {
+                                            mode.select_index(index);
+                                        }
+                                        this.feature_activate(window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(div().truncate().child(row.title.clone()))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_text)
+                                                    .truncate()
+                                                    .child(row.subtitle.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_text)
+                                            .child(row.trailing.clone()),
+                                    )
+                            }));
+                        let console = (!feature_console.is_empty()).then(|| {
+                            div()
+                                .id("feature-console")
+                                .max_h(px(132.))
+                                .flex_none()
+                                .overflow_y_scroll()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .px_4()
+                                .py_2()
+                                .children(feature_console.iter().map(|(error, line)| {
+                                    div()
+                                        .text_xs()
+                                        .font_family(visual::MONO)
+                                        .text_color(if *error {
+                                            theme.danger
+                                        } else {
+                                            theme.muted_text
+                                        })
+                                        .child(line.clone())
+                                }))
+                        });
+                        let empty = feature_rows.is_empty().then(|| {
+                            empty_state(Icon::Empty, "Nothing here yet", feature_hint, palette)
+                        });
+                        el.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .when_some(empty, |el, node| el.child(node))
+                                .when(!feature_rows.is_empty(), |el| el.child(list))
+                                .when_some(console, |el, node| el.child(node)),
+                        )
+                    })
                     .when(
                         self.detail.is_none()
                             && self.setup.is_none()
                             && !is_emoji
+                            && !is_feature
                             && !is_calculator
                             && count == 0,
                         |el| el.child(empty_state(Icon::Empty, "No results found", "Try a different search or type an expression to calculate.", palette)),
@@ -1518,6 +1646,7 @@ impl Render for Launcher {
                         self.detail.is_none()
                             && self.setup.is_none()
                             && !is_emoji
+                            && !is_feature
                             && !is_calculator
                             && count > 0,
                         |el| el.child(self.render_results(palette, cx)),
@@ -1862,6 +1991,13 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
             #[cfg(windows)]
             {
             let hwnd = handle.update(cx, |this, _, _| {
+                this.local.invocation = this.local.invocation.wrapping_add(1);
+                this.local.insertion_target = initial_target.as_ref().map(|target| {
+                    ansa_platform_windows::insertion_target_from_focus(
+                        target,
+                        this.local.invocation,
+                    )
+                });
                 this.previous_target = initial_target;
                 this.native_handle
             }).ok().flatten();
@@ -1886,6 +2022,13 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
                             this.dismiss(true, window, cx);
                         }
                         else {
+                            this.local.invocation = this.local.invocation.wrapping_add(1);
+                            this.local.insertion_target = target.as_ref().map(|target| {
+                                ansa_platform_windows::insertion_target_from_focus(
+                                    target,
+                                    this.local.invocation,
+                                )
+                            });
                             this.previous_target = target;
                             if let Some(handle) = this.native_handle
                                 && let Err(error) = ansa_platform_windows::set_launcher_visible(handle, true)
@@ -1905,6 +2048,31 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
             #[cfg(not(windows))]
             if !fixture_run {
                 native_host::install_summon(cx, handle);
+            }
+
+            // Poll the native clipboard on a bounded UI-thread timer. The
+            // service is not Send, so it stays owned by the launcher; each poll
+            // is a short native read and never runs on the render path. Fixture
+            // and smoke runs must not read or capture the real clipboard.
+            if !fixture_run {
+                let poll_handle = handle;
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(700))
+                            .await;
+                        if poll_handle
+                            .update(cx, |this, _window, cx| {
+                                this.ensure_local_services();
+                                this.poll_clipboard(cx);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
             }
 
             // Native smoke is a window-creation check. Opening storage would

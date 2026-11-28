@@ -10,8 +10,8 @@ use crate::feature_provider::FeatureCommandProvider;
 
 /// Stable provider name.
 pub const SCRIPT_PROVIDER_NAME: &str = "scripts";
-/// Provider priority after snippets.
-pub const SCRIPT_PROVIDER_PRIORITY: i32 = 20;
+/// Provider priority after snippets and before the catalog.
+pub const SCRIPT_PROVIDER_PRIORITY: i32 = -20;
 /// Command that opens the script manager.
 pub const SCRIPT_MANAGE_COMMAND_ID: &str = "script:manage";
 /// Maximum characters of the program/arguments summary.

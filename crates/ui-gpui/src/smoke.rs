@@ -510,9 +510,92 @@ fn step(
         }
         45 => {
             let input = view.read(cx).input.clone();
-            replace(&input, "integration", window, cx);
+            replace(&input, "clipboard", window, cx);
         }
         46 => {
+            let this = view.read(cx);
+            assert_eq!(
+                this.local
+                    .mode
+                    .as_ref()
+                    .map(crate::feature_mode::FeatureMode::kind),
+                Some(crate::feature_mode::FeatureKind::Clipboard)
+            );
+            let input = this.input.clone();
+            replace(&input, "snippets", window, cx);
+        }
+        47 => {
+            let this = view.read(cx);
+            assert_eq!(
+                this.local
+                    .mode
+                    .as_ref()
+                    .map(crate::feature_mode::FeatureMode::kind),
+                Some(crate::feature_mode::FeatureKind::Snippets)
+            );
+            let input = this.input.clone();
+            replace(&input, "scripts", window, cx);
+        }
+        48 => {
+            let this = view.read(cx);
+            assert_eq!(
+                this.local
+                    .mode
+                    .as_ref()
+                    .map(crate::feature_mode::FeatureMode::kind),
+                Some(crate::feature_mode::FeatureKind::Scripts)
+            );
+            let input = this.input.clone();
+            replace(&input, "windows", window, cx);
+        }
+        49 => {
+            let this = view.read(cx);
+            assert_eq!(
+                this.local
+                    .mode
+                    .as_ref()
+                    .map(crate::feature_mode::FeatureMode::kind),
+                Some(crate::feature_mode::FeatureKind::Windows)
+            );
+            assert!(!this.local.mode.as_ref().unwrap().status().is_empty());
+            let input = this.input.clone();
+            replace(&input, "snippets", window, cx);
+        }
+        50 => {
+            view.update(cx, |this, cx| {
+                if let Some(crate::feature_mode::FeatureMode::Snippets(mode)) =
+                    this.local.mode.as_mut()
+                {
+                    mode.refresh(vec![crate::views::snippets::SnippetRow::new(
+                        "00000000000000000000000000000001",
+                        "Smoke greeting",
+                        Some("hi".into()),
+                        Vec::new(),
+                        "Hello {date}",
+                    )]);
+                }
+                cx.notify();
+            });
+            let this = view.read(cx);
+            let rows = this.local.mode.as_ref().unwrap().rows();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].title, "Smoke greeting");
+            let input = this.input.clone();
+            replace(&input, "snippets hello", window, cx);
+        }
+        51 => {
+            key("escape", window, cx);
+        }
+        52 => {
+            let this = view.read(cx);
+            assert!(
+                this.local.mode.is_none(),
+                "Escape must leave the feature mode and clear the query"
+            );
+            let input = this.input.clone();
+            replace(&input, "integration", window, cx);
+        }
+        53 => {
             let this = view.read(cx);
             assert_eq!(this.engine.query(), "integration");
             let results = this.engine.results();
@@ -575,7 +658,7 @@ fn step(
                 this.status
             );
             println!(
-                "Ansa interaction smoke: 47 synthetic widget/action stages passed, including the no-mouse search/act/dismiss journey, first/last and Ctrl+N/P navigation, action-panel edges, provider-backed results, glass, light/dark theme toggling, bounded emoji navigation and keyboard-only setup traversal. Native global-hotkey summon is not simulated. No clipboard writes or external app launches."
+                "Ansa interaction smoke: 54 synthetic widget/action stages passed, including the no-mouse search/act/dismiss journey, first/last and Ctrl+N/P navigation, action-panel edges, provider-backed results, explicit clipboard/snippets/scripts/windows modes, glass, light/dark theme toggling, bounded emoji navigation and keyboard-only setup traversal. Native global-hotkey summon, real clipboard capture and real insertion are not simulated. No clipboard writes or external app launches."
             );
             cx.quit();
             return;

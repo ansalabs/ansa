@@ -1,0 +1,142 @@
+# Phase 2 local features
+
+Status: implemented and locally validated 2026-11-28. This records the four
+independent local-feature workstreams, their merge order and the evidence for
+each exit criterion. It is not a claim that the human, cross-platform or
+real-insertion acceptance gates are closed.
+
+The parallel seam and file ownership are in
+[phase-2-contracts.md](phase-2-contracts.md). Phase 0 interfaces remain in
+[phase-0-scaffold.md](phase-0-scaffold.md); Phase 1 is
+[phase-1-core-launcher.md](phase-1-core-launcher.md).
+
+## Workstreams
+
+| Ticket | Agent | Branch (commit) | Delivered |
+|---|---|---|---|
+| A3 Clipboard history | Feature Agent A3 | `feat/a3-clipboard` (`79b3051`) | `ClipboardService`, bounded search, copy/insert facade, Windows insertion host, clipboard view model |
+| A4 Snippets | Feature Agent A4 | `feat/a4-snippets` (`0eab8f6`) | `ansa-snippets`: model, library, placeholders, checked insertion, view model |
+| A5 Scripts | Feature Agent A5 | `feat/a5-scripts` (`8555470`) | `ansa-scripts`: library, bounded streaming runner, Windows job-object tree kill, view model |
+| A6 Window management | Feature Agent A6 | `feat/a6-windows` (`bedec61`) | `platform-api` window contract + Windows/macOS/X11 adapters, view model |
+| A0 Integration | Integration | `phase-2/integration` | Providers, persistence, shell modes, poller, smoke stages, docs |
+
+Merge order followed the contract: A3 first, then A4; A5 and A6 merged
+independently. A4 was merged before the shell integration but after its own
+branch tests passed; it depends only on the Phase 0 `PasteTarget`, which A3 did
+not change.
+
+## Landed integration
+
+### Search and commands
+
+`CommandKind::Feature { namespace }` was added to the domain vocabulary so
+first-party local features can join the existing provider path without abusing
+`Builtin`. The four providers register with negative priorities
+(`clipboard -40`, `snippets -30`, `scripts -20`, `windows -10`) so they are
+consulted before the catalog, which otherwise fills the caller's result limit.
+They deliberately return no rows for an empty query: the empty surface remains
+the application catalog, and feature commands are discovered by typing their
+name or keyword.
+
+Management commands are always present:
+
+```text
+clipboard:manage  Clipboard History
+snippet:manage    Snippets
+script:manage     Scripts
+window:manage     Window Actions
+```
+
+Item commands reuse the provider's identity (`clipboard:<id>`,
+`snippet:<32 hex>`, `script:<id>`, `window:<opaque id>`). Enter routes through
+the same local feature executor as the explicit keyboard modes.
+
+### Keyboard modes
+
+Typing `clipboard`, `snippets`, `scripts` or `windows` opens a bounded list
+mode. Up/Down (and Ctrl+N/P, Page Up/Down, Alt+Home/End) move within it; Enter
+acts; Ctrl+Shift+C copies; Escape clears the mode; typing leaves it. The modes
+are rendered by the shell but hold no GPUI state in the feature crates.
+
+Inline commands avoid a half-built multi-field editor:
+
+- snippets: `new <name> :: <body>`, `delete <name>`
+- scripts: `new <name> :: <program> [args]`, `delete <name>`, `cancel`
+- clipboard: `delete <id>`, `clear`, `pause`, `resume`, `private on|off`
+- windows: append `| left`, `right`, `top`, `bottom`, `center`, `max`, `min`,
+  `restore`, `next`, `prev`; the default is focus
+
+### Persistence and capture
+
+- Snippets and scripts persist one record per item in the existing revisioned
+  `feature.snippet` / `feature.script` generic namespaces with compare-and-swap
+  updates. Corrupt or duplicate records are skipped and reported.
+- Clipboard history is sealed through the vault in
+  `<data-dir>/clipboard-history`. A UI-thread timer polls every 700 ms while the
+  launcher runs (never in fixture/smoke runs). `pause` and `private` are session
+  flags; private mode replaces the provider snapshot with the management command
+  only, so stale previews cannot leak through global search.
+- Insertion always copies first through the shared checked transaction. A
+  captured Windows target enables the automatic attempt; without a target (and
+  on macOS/Linux where the host reports unsupported) the shell writes the copy
+  and says “paste manually”. `Inserted` is never claimed without destination
+  evidence.
+
+## Exit-criteria evidence
+
+| Criterion | Evidence | Honest limit |
+|---|---|---|
+| Copy text → history → search → paste/copy fallback | `ClipboardService` tests (capture, bounds, lock/private gating, copy-only/insertion transaction), provider tests and a 54-stage interaction smoke that opens the clipboard mode. | A real `Ctrl+C` → poll → real paste into another application was not executed as an automated acceptance run. Capture is polling, not an OS listener. Destination evidence is unavailable, so automatic insertion reports `Unverified`. |
+| Create snippet → placeholders resolve → copy/insert | 20 `ansa-snippets` tests (CRUD, payloads, every placeholder, error-without-paste, fake `PasteTarget`), 3 alpha persistence tests, UI smoke with a projected snippet row. | The desktop uses inline `new … :: …` creation; there is no full multi-field editor. Real OS paste remains manual. |
+| Run script → output streams → cancel kills process tree | 17 `ansa-scripts` tests, including a real `cmd` stdout/stderr run, bounded/truncation behavior, and a real PowerShell→`ping` cancellation that verifies both child and grandchild PIDs are gone. UI run/cancel and console wiring compile and are exercised by mode smoke; the runner uses a Windows Job Object with a reported `taskkill`/direct fallback. | The UI smoke does not execute a real script; runner tests do. The Unix process-group branch is compile-only on this host. Scripts are not sandboxed. |
+| Focus/snap/move on Windows, macOS, X11; Wayland unsupported | 66 `platform-api` tests (geometry, parsing, Wayland detection, X11 pure helpers), 144 `platform-windows` tests, and the ignored live Windows enumeration test passed. Windows actions verify post-action foreground/geometry. | macOS and X11 paths were cross-target compile-checked only; no live macOS/X11 window was manipulated. Wayland returns explicit unsupported before any X11 call. |
+
+## Validation run
+
+Windows, Rust 1.99.1, `--locked --offline`:
+
+```text
+cargo fmt --all                                             clean
+cargo test --workspace --no-fail-fast                        all result lines passed
+cargo clippy --workspace --all-targets -- -D warnings        exit 0
+cargo run -p ansa-desktop -- --smoke-test                   exit 0
+cargo run -p ansa-desktop -- --interaction-smoke-test       exit 0, 54 stages
+```
+
+Focused package counts from the final tree:
+
+```text
+ansa-clipboard       111 passed, 2 ignored (plus public API 5, vault 3, doctest 1)
+ansa-snippets         20 passed
+ansa-scripts          17 passed
+ansa-platform-api     66 passed
+ansa-platform-windows 144 passed, 2 ignored
+ansa-alpha            30 unit + 11 integration + 6 catalog passed
+ansa-ui-gpui          52 passed
+```
+
+The ignored clipboard tests are manual native probes. The ignored
+`platform-windows` test is the live window enumeration probe; it passed when run
+explicitly with `--ignored`. Cross-target `cargo check` for
+`x86_64-unknown-linux-gnu` and `x86_64-apple-darwin` passed for
+`ansa-platform-api` in the A6 report.
+
+## Residual risks and follow-ups
+
+- No physical keyboard, screen-reader, real IME, or real destination-evidence
+  acceptance run for any feature.
+- Clipboard capture is a poll and has no OS lock-event forwarding yet. File-list
+  insertion and image capture are unsupported.
+- Automatic insertion is opt-in, Windows-only in practice, and reports
+  `Unverified` because `observe_insertion` has no destination oracle.
+- Snippet `{uuid}` without a caller value is deterministic per context, not
+  random; `{clipboard}` is supplied at expansion time and never stored.
+- Scripts run with the user's privileges and are not sandboxed. Cancellation is
+  bounded and best-effort for processes that escape the job/process group.
+- macOS window focus/placement depends on Automation/Accessibility permission;
+  denial is reported, not retried. X11 placement is WM-dependent and reported as
+  `Unverified` unless the post-action read confirms it.
+- The explicit mode list is bounded and rendered without virtualization (200
+  rows maximum). Large-history performance is not measured.
+- No cross-platform native acceptance, no installer and no two-week dogfood
+  evidence.

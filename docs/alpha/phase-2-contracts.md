@@ -1,7 +1,9 @@
 # Phase 2 local features — parallel work contract
 
-Status: scaffold for the four Phase 2 tickets. This document fixes the seams so
-A3, A4, A5 and A6 can land independently and A0 can integrate them in one shell.
+Status: the four tickets landed on their branches and were integrated into
+`phase-2/integration`; see [phase-2-local-features.md](phase-2-local-features.md)
+for results and evidence. This document remains the seam/ownership record that
+let A3, A4, A5 and A6 land independently.
 
 The Phase 1 slice is [phase-1-core-launcher.md](phase-1-core-launcher.md). Phase
 0 ownership and frozen interfaces remain in

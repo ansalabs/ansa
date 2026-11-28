@@ -10,8 +10,8 @@ use crate::feature_provider::FeatureCommandProvider;
 
 /// Stable provider name.
 pub const WINDOW_PROVIDER_NAME: &str = "windows";
-/// Provider priority after scripts.
-pub const WINDOW_PROVIDER_PRIORITY: i32 = 30;
+/// Provider priority after scripts and before the catalog.
+pub const WINDOW_PROVIDER_PRIORITY: i32 = -10;
 /// Command that opens the window manager.
 pub const WINDOW_MANAGE_COMMAND_ID: &str = "window:manage";
 /// Maximum title/application characters used in commands.
@@ -53,7 +53,7 @@ pub fn window_commands(windows: &[WindowInfo]) -> Vec<Command> {
 
     let mut commands = vec![manage];
     for window in windows {
-        let Ok(id) = CommandId::from_parts("window", &window.id.to_string()) else {
+        let Ok(id) = CommandId::from_parts("window", window.id.to_string()) else {
             continue;
         };
         let display = window

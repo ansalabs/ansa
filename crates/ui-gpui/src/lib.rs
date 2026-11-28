@@ -34,6 +34,7 @@ mod catalog_dispatch;
 mod compat;
 mod daily;
 mod dispatch;
+mod feature_mode;
 mod input;
 mod launcher_view;
 mod navigation;

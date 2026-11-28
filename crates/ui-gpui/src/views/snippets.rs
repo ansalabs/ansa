@@ -212,6 +212,13 @@ impl SnippetMode {
         self.rows.get(self.selected)
     }
 
+    /// Selects an absolute row index when it exists.
+    pub(crate) fn select_index(&mut self, index: usize) {
+        if index < self.rows.len() {
+            self.selected = index;
+        }
+    }
+
     /// Moves the selection by `delta`, clamping at both ends.
     pub(crate) fn select(&mut self, delta: i32) {
         if self.rows.is_empty() {

@@ -52,6 +52,12 @@ impl SearchProvider for FeatureCommandProvider {
     }
 
     fn query(&self, query: SearchQuery<'_>) -> Vec<SearchResult> {
+        // The launcher's empty-query surface is the application catalog. A
+        // feature must not displace it just by existing; feature commands are
+        // discovered by typing their name or keyword.
+        if query.text.trim().is_empty() {
+            return Vec::new();
+        }
         let ranked =
             self.index
                 .rank_bounded(&self.commands, query.text, query.signals, query.limit);
@@ -66,5 +72,62 @@ impl SearchProvider for FeatureCommandProvider {
                 SearchResult::new(result.command.clone(), score)
             })
             .collect()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use ansa_domain::{CommandId, CommandKind};
+
+    use super::*;
+    use crate::FeatureRegistry;
+
+    fn command(id: &str, title: &str) -> Command {
+        Command::new(
+            CommandId::parse(id).expect("id"),
+            title,
+            CommandKind::Feature {
+                namespace: "snippet".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn feature_commands_join_the_registry_path_but_not_the_empty_query() {
+        let mut registry = FeatureRegistry::new();
+        registry.register_provider(FeatureCommandProvider::new(
+            "snippets",
+            -30,
+            vec![command("snippet:greeting", "Greeting")],
+        ));
+        let empty = registry.search("", 10);
+        assert!(
+            empty.is_empty(),
+            "features must not replace the empty catalog"
+        );
+        let matches = registry.search("greet", 10);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].command.id.as_str(), "snippet:greeting");
+        assert!(
+            matches[0].command.kind.label().eq("Feature"),
+            "feature commands keep their kind"
+        );
+    }
+
+    #[test]
+    fn a_feature_provider_respects_the_caller_limit() {
+        let registry = FeatureCommandProvider::new(
+            "clipboard",
+            -40,
+            (0..8)
+                .map(|index| command(&format!("clipboard:{index}"), "clip"))
+                .collect(),
+        );
+        let signals = ansa_search::SearchSignals::new();
+        let results = registry.query(crate::SearchQuery {
+            text: "clip",
+            limit: 3,
+            signals: &signals,
+        });
+        assert_eq!(results.len(), 3);
     }
 }

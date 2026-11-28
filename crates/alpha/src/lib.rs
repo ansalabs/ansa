@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog;
+mod clipboard_provider;
 mod coordinator;
 mod daily_driver;
 mod error;
@@ -44,6 +45,10 @@ pub use catalog::{
     CATALOG_PROVIDER_NAME, CATALOG_PROVIDER_PRIORITY, CatalogComposition, CatalogSearchProvider,
     EmojiHit, QueryKind, QuicklinkSkipReason, SearchOutcome, SkippedQuicklink, compose_catalog,
     search_catalog, search_emoji,
+};
+pub use clipboard_provider::{
+    CLIPBOARD_MANAGE_COMMAND_ID, CLIPBOARD_PROVIDER_NAME, CLIPBOARD_PROVIDER_PRIORITY,
+    clipboard_commands, clipboard_provider,
 };
 pub use coordinator::{LOCAL_RANK_PROVIDER, build_coordinator};
 pub use daily_driver::{

@@ -79,6 +79,10 @@ impl Launcher {
             self.copy_emoji(cx);
             return;
         }
+        if self.local.mode.is_some() {
+            self.feature_activate(window, cx);
+            return;
+        }
         if self.detail.is_some() {
             return;
         }
@@ -113,12 +117,7 @@ impl Launcher {
             }
             DispatchTarget::Quicklink { url } => ansa_platform_api::open_url(url),
             DispatchTarget::Feature { namespace } => {
-                self.status = format!(
-                    "Feature command {namespace}:{} is not integrated yet",
-                    command.id.local()
-                );
-                compat::focus(window, &self.input.focus_handle(cx), cx);
-                cx.notify();
+                self.execute_feature_command(namespace, &command, window, cx);
                 return;
             }
             DispatchTarget::Builtin(BuiltinCommand::RefreshApplications) => {
@@ -237,13 +236,24 @@ impl Launcher {
             self.copy_emoji(cx);
             return;
         }
+        if self.local.mode.is_some() {
+            self.feature_copy(cx);
+            return;
+        }
         if let QueryRoute::Calculator(_) = route_query(self.engine.query()) {
             cx.write_to_clipboard(ClipboardItem::new_string(self.engine.query().to_string()));
             self.status = copy_status("Expression");
             self.close_actions(window, cx);
             return;
         }
-        if let Some(command) = self.engine.selected() {
+        if let Some(command) = self.engine.selected().cloned() {
+            if matches!(command.kind, CommandKind::Feature { .. })
+                && self.copy_feature_command(&command, cx)
+            {
+                self.close_actions(window, cx);
+                cx.notify();
+                return;
+            }
             let text = match &command.kind {
                 CommandKind::Application { path } => path.clone(),
                 CommandKind::Quicklink { url } => url.clone(),

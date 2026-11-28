@@ -89,6 +89,12 @@ impl RunId {
     }
 }
 
+impl From<u64> for RunId {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 impl std::fmt::Display for RunId {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}", self.0)

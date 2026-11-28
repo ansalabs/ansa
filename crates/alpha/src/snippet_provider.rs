@@ -11,8 +11,8 @@ use crate::feature_provider::FeatureCommandProvider;
 
 /// Stable provider name.
 pub const SNIPPET_PROVIDER_NAME: &str = "snippets";
-/// Provider priority: after the catalog, before slower optional features.
-pub const SNIPPET_PROVIDER_PRIORITY: i32 = 10;
+/// Provider priority: before the catalog, after clipboard rows.
+pub const SNIPPET_PROVIDER_PRIORITY: i32 = -30;
 /// Command that opens the snippet manager/editor.
 pub const SNIPPET_MANAGE_COMMAND_ID: &str = "snippet:manage";
 /// Maximum body characters used as a search excerpt.

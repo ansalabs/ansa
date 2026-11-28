@@ -110,6 +110,7 @@ impl SnippetService {
     }
 
     /// Revises and persists an existing snippet.
+    #[allow(clippy::too_many_arguments)] // Mirrors the editable snippet fields.
     pub fn update(
         &mut self,
         driver: &DailyDriver,
@@ -267,6 +268,57 @@ mod tests {
         let reloaded = SnippetService::load(&driver).expect("reload");
         assert_eq!(reloaded.library().len(), 1);
         assert!(reloaded.warning().is_some());
+    }
+
+    #[test]
+    fn created_snippet_expands_placeholders_and_uses_the_shared_paste_path() {
+        use ansa_clipboard::{InsertionConfig, InsertionOutcome, InsertionPolicy, PasteTarget};
+        use ansa_snippets::PlaceholderContext;
+
+        struct FakePaste {
+            seen: Vec<String>,
+        }
+        impl PasteTarget for FakePaste {
+            fn paste_text(
+                &mut self,
+                text: &str,
+                _policy: InsertionPolicy,
+                _config: InsertionConfig,
+            ) -> InsertionOutcome {
+                self.seen.push(text.to_owned());
+                InsertionOutcome::Copied { sequence: 1 }
+            }
+        }
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let (driver, mut service) = service(directory.path());
+        let created = service
+            .create(
+                &driver,
+                "Greeting",
+                Some("hi".into()),
+                "Hello {date}",
+                [] as [String; 0],
+                0,
+            )
+            .expect("create");
+        let snippet = service
+            .library()
+            .get(created.id())
+            .expect("created snippet")
+            .clone();
+        let context = PlaceholderContext::new(0);
+        let mut paste = FakePaste { seen: Vec::new() };
+        let outcome = ansa_snippets::paste_snippet(
+            &mut paste,
+            &snippet,
+            &context,
+            InsertionPolicy::CopyOnly,
+            InsertionConfig::default(),
+        )
+        .expect("paste");
+        assert_eq!(outcome, InsertionOutcome::Copied { sequence: 1 });
+        assert_eq!(paste.seen, vec!["Hello 1970-01-01".to_owned()]);
     }
 
     #[test]

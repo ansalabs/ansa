@@ -25,6 +25,11 @@ impl Launcher {
         if self.setup.is_some() {
             return;
         }
+        if self.local.mode.is_some() {
+            self.feature_navigate(delta);
+            cx.notify();
+            return;
+        }
         if self.emoji_query.is_some() {
             let len = self.emoji_results.len();
             if len > 0 {
@@ -88,6 +93,11 @@ impl Launcher {
             return;
         }
         if self.setup.is_some() {
+            return;
+        }
+        if self.local.mode.is_some() {
+            self.feature_navigate(if first { -10_000 } else { 10_000 });
+            cx.notify();
             return;
         }
         if self.emoji_query.is_some() {
@@ -164,6 +174,16 @@ impl Launcher {
         }
         if self.emoji_query.is_some() {
             self.status = "Emoji mode: use Up/Down and Enter to copy".into();
+            cx.notify();
+            return;
+        }
+        if let Some(kind) = self
+            .local
+            .mode
+            .as_ref()
+            .map(crate::feature_mode::FeatureMode::kind)
+        {
+            self.status = kind.hint().to_owned();
             cx.notify();
             return;
         }
@@ -308,6 +328,9 @@ impl Launcher {
         }
         if self.panel.is_some() {
             self.close_actions(window, cx);
+        } else if self.local.mode.is_some() {
+            self.input.update(cx, |input, cx| input.clear(window, cx));
+            compat::focus(window, &self.input.focus_handle(cx), cx);
         } else if self.setup.take().is_some() {
             self.setup_generation = self.setup_generation.wrapping_add(1);
             compat::focus(window, &self.input.focus_handle(cx), cx);

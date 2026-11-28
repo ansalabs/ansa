@@ -251,6 +251,13 @@ impl ClipboardMode {
         self.selected = 0;
     }
 
+    /// Select an absolute visible index for mouse/keyboard hit-testing.
+    pub(crate) fn select_index(&mut self, index: usize) {
+        if index < self.visible.len() {
+            self.selected = index;
+        }
+    }
+
     /// Primary activation: paste the selected row through the checked
     /// transaction (which always copies first).
     pub(crate) fn activate(&mut self) -> Option<ClipboardAction> {

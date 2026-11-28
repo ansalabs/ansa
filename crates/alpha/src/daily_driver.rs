@@ -153,6 +153,26 @@ impl DailyDriver {
         self.vault.as_ref()
     }
 
+    /// Opens the sealed clipboard history for this profile.
+    ///
+    /// The clipboard store owns its own vault handle over the same vault
+    /// directory. `Vault` is intentionally not cloneable, so this reopens the
+    /// profile instead of duplicating a lock; no plaintext fallback is used.
+    pub fn open_clipboard(
+        &self,
+        policy: ansa_clipboard::CapturePolicy,
+    ) -> Result<ansa_clipboard::ClipboardService, AlphaError> {
+        let vault = Vault::open_existing(&self.vault_dir, false)
+            .or_else(|_| Vault::open(&self.vault_dir))
+            .map_err(|error| AlphaError::Clipboard(error.to_string()))?;
+        ansa_clipboard::ClipboardService::open(
+            self.data_dir.join("clipboard-history"),
+            policy,
+            vault,
+        )
+        .map_err(|error| AlphaError::Clipboard(error.to_string()))
+    }
+
     /// Last-known vault capability and access status.
     pub fn vault_status(&self) -> Option<VaultStatus> {
         self.vault.as_ref().map(Vault::status)

@@ -17,7 +17,10 @@ ansa-core = { path = "../core" }
 ansa-domain = { path = "../domain" }
 ansa-platform-api = { path = "../platform-api" }
 ansa-alpha = { path = "../alpha" }
+ansa-clipboard = { path = "../clipboard" }
 ansa-onboarding = { path = "../onboarding" }
+ansa-scripts = { path = "../scripts" }
+ansa-snippets = { path = "../snippets" }
 ansa-storage = { path = "../storage" }
 
 [target.'cfg(windows)'.dependencies]

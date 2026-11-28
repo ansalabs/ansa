@@ -25,6 +25,8 @@ pub enum AlphaError {
     Snippet(String),
     /// A script library operation failed.
     Script(String),
+    /// Clipboard history could not be opened or used.
+    Clipboard(String),
     /// The vault could not be opened or a sealed value could not be read.
     Vault(String),
 }
@@ -46,6 +48,9 @@ impl fmt::Display for AlphaError {
             }
             Self::Snippet(message) => write!(formatter, "snippet operation failed: {message}"),
             Self::Script(message) => write!(formatter, "script operation failed: {message}"),
+            Self::Clipboard(message) => {
+                write!(formatter, "clipboard history failed: {message}")
+            }
             Self::Vault(message) => write!(formatter, "vault operation failed: {message}"),
         }
     }

@@ -55,18 +55,18 @@ pub(crate) const FEATURE_VIEWS: &[FeatureView] = &[
 
 /// One-line, truthful summary for Integration Status.
 pub(crate) fn scaffold_status() -> String {
-    let titles = FEATURE_VIEWS
-        .iter()
-        .map(|view| view.title)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let record_backed = FEATURE_VIEWS
-        .iter()
-        .filter(|view| view.record_kind.is_some())
-        .count();
     format!(
-        "Feature views: {titles} are scaffolded ({record_backed} with generic record namespaces). \
-         No feature data, clipboard history, MCP connection or agent conversation is enabled."
+        "Local features: clipboard history, snippets, scripts and window actions are wired into \
+         search and keyboard modes (type clipboard, snippets, scripts or windows). Clipboard \
+         history is sealed through the vault; snippets and scripts persist through revisioned \
+         generic records. Insertion always copies first and only claims Inserted with destination \
+         evidence. Agents, MCP and file search remain scaffolds ({} of {} views with a generic \
+         record namespace).",
+        FEATURE_VIEWS
+            .iter()
+            .filter(|view| view.record_kind.is_some())
+            .count(),
+        FEATURE_VIEWS.len()
     )
 }
 
@@ -89,6 +89,6 @@ mod tests {
             assert!(view.owner.ends_with(".rs"));
         }
         assert_eq!(FEATURE_VIEWS.len(), 7);
-        assert!(scaffold_status().contains("scaffolded"));
+        assert!(scaffold_status().contains("clipboard history"));
     }
 }
