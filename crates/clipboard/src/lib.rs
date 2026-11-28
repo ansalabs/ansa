@@ -18,6 +18,12 @@
 //!   Pre-namespace stores are migrated explicitly on open; if that migration is
 //!   not safe, opening fails with [`ClipboardError::LegacyLayout`] rather than
 //!   presenting undecryptable items.
+//! * [`service::ClipboardService`] is the application-facing facade: it owns a
+//!   store, polls captures, serves bounded deterministic search and routes
+//!   copy/insertion through the shared [`PasteTarget`] transaction. Search
+//!   inspects at most [`service::MAX_SEARCH_INSPECTED`] rows, decrypts at most
+//!   [`service::MAX_SEARCH_DECRYPTED`] payloads and returns no matches while
+//!   locked or in private mode. It never runs on a render path.
 //! * [`insertion::execute_insertion`] copies first and attempts an automatic
 //!   paste only when explicitly enabled, the target still matches and the
 //!   clipboard is still ours. Missing destination evidence is reported as
@@ -31,13 +37,17 @@
 //!   constructor.
 //! * Image capture is not implemented. It is modelled and reported as
 //!   unsupported.
-//! * Capture is pull-only: a host must call [`ClipboardStore::capture_current`]
-//!   and forward OS lock events to the store. There is no self-copy suppression.
+//! * Capture is pull-only: a host must call [`ClipboardService::poll`] (or
+//!   [`ClipboardStore::capture_current`]) and forward OS lock events to the
+//!   store. There is no self-copy suppression and no background listener.
 //! * Pause and private mode are session flags, not persisted settings. The
 //!   caller must restore them and the capture policy after reopening a store.
-//! * This crate does not ship a Windows automatic-paste host or a `SendInput`
-//!   adapter. Copy-only is the only production insertion path today; the
-//!   automatic transaction is policy code exercised by host fakes.
+//! * The checked transaction lives here. Native hosts live in
+//!   `ansa-platform-api`/`ansa-platform-windows`: the Windows host writes
+//!   `CF_UNICODETEXT`, observes the target and can inject `Ctrl+V`, but its
+//!   `observe_insertion` returns `Unavailable`, so automatic insertion is
+//!   reported as `Unverified`, never `Inserted`. Copy-only is the only outcome
+//!   that can be fully proven. macOS/Linux return an unsupported host.
 //! * DPAPI is user-bound, not passphrase-bound, and the macOS Keychain/Linux
 //!   Secret Service key is likewise available according to OS/provider policy.
 //!   [`store::ClipboardStore::lock`] is a session gate and a preview-cache wipe,
@@ -80,6 +90,7 @@ mod lock;
 mod macos;
 mod model;
 mod native;
+mod service;
 mod store;
 mod windows;
 
@@ -103,6 +114,10 @@ pub use model::{
 pub use native::{
     CaptureCapabilities, CaptureSupport, ClipboardTransport, clipboard_capture_capabilities,
     read_clipboard_snapshot,
+};
+pub use service::{
+    ClipboardMatch, ClipboardService, MAX_SEARCH_DECRYPTED, MAX_SEARCH_INSPECTED,
+    MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_RESULTS, SEARCH_PREVIEW_CHARS, SERVICE_PREVIEW_CHARS,
 };
 #[doc(hidden)]
 pub use store::MemorySealBackend;

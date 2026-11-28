@@ -91,6 +91,8 @@ pub use icons::{
     extract_icon_to_ico, validate_ico, MAX_ICON_DIMENSION, MAX_ICON_INDEX, MAX_ICO_BYTES,
 };
 #[cfg(windows)]
+pub use insertion::{insertion_target_from_focus, system_insertion_host, WindowsInsertionHost};
+#[cfg(windows)]
 pub use reveal::reveal_in_file_manager;
 pub use shortcut::{
     RecorderEvent, ShortcutChord, ShortcutError, ShortcutKey, ShortcutRecorder,
