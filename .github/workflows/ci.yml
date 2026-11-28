@@ -91,6 +91,38 @@ jobs:
       - name: Check generated dependency inventory
         run: python scripts/dependencies/inventory.py --check
 
+  search-budget:
+    name: Search p95 budget (10k catalog)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install exact Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Cache Cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ runner.os }}-search-budget
+          cache-on-failure: false
+
+      # Release-mode ranking on a 10,000-command synthetic corpus. This is the
+      # Phase 1 exit criterion (p95 < 50 ms), not end-to-end input/display
+      # latency and not a hardware-independent guarantee.
+      - name: Assert 10k index ranking p95 under 50 ms
+        run: cargo run --release --locked -p ansa-search --example index_bench -- --assert-p95-us 50000
+
+      # The shell path adds provider merge, command cloning, de-duplication and
+      # the engine batch/selection reconciliation. Gate that path too.
+      - name: Assert 10k provider/shell path p95 under 50 ms
+        run: cargo run --release --locked -p ansa-alpha --example provider_bench -- --assert-p95-us 50000
+
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

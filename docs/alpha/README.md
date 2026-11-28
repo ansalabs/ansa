@@ -207,9 +207,10 @@ searches licensed emoji, persists onboarding state, routes calculator input,
 executes a registry action through a fake host, reconciles an uncertain
 registry outcome, maps application launch outcomes truthfully in the CLI and UI,
 and survives 1,000 deterministic summon/query/selection cycles with stale-batch
-rejection and bounded queues. The desktop has 22 focused tests and a 40-stage
-synthetic interaction smoke covering keyboard-only setup and bounded emoji
-navigation. P03/P04 tests cover DPAPI sealing, tamper/wrong-context/lock,
+rejection and bounded queues. The desktop has 32 focused tests and a 47-stage
+synthetic interaction smoke covering keyboard-only setup, bounded emoji
+navigation, first/last and Ctrl+N/P navigation, action-panel edges and the
+provider-backed no-mouse summon/search/act/dismiss journey. P03/P04 tests cover DPAPI sealing, tamper/wrong-context/lock,
 clipboard exclusion filters, quotas, cross-process locking and legacy migration;
 P05 covers the copy-only/policy transaction with a fake host.
 

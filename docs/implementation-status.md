@@ -127,6 +127,30 @@ opaque fallback on X11. The Wayland effect still needs testing on a native deskt
 
 CI configuration is not evidence of a completed remote CI run. Physical-input, screen-reader, lifecycle, accessibility and cross-platform gates remain open.
 
+### Phase 1 core launcher (28 November)
+
+The Week 1 core-launcher slice is recorded in
+[`alpha/phase-1-core-launcher.md`](alpha/phase-1-core-launcher.md). It adds the
+catalog provider and indexed ranking path, Alt+Home/End and Ctrl+N/P navigation,
+action-panel first/last, and a provider-backed keyboard journey.
+
+- `cargo test --workspace --locked --offline --no-fail-fast` — exit 0; no
+  failing result lines.
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` —
+  exit 0; only the existing `proc-macro-error2` future-incompatibility note.
+- `cargo fmt --all -- --check` — clean.
+- `cargo run --offline -p ansa-desktop -- --interaction-smoke-test` — exit 0,
+  **47** synthetic stages, including the no-mouse search/act/dismiss journey
+  and provider-backed results. Native hotkey summon is not simulated.
+- `cargo run --offline -p ansa-desktop -- --smoke-test` — exit 0.
+- `cargo run --release --locked --offline -p ansa-search --example index_bench`
+  — 10,000-command corpus, one local run p50 2,432 µs / p95 3,026 µs / p99
+  3,219 µs. The shell path
+  (`cargo run --release --locked --offline -p ansa-alpha --example
+  provider_bench`) measured p50 3,130 µs / p95 7,310 µs / p99 7,927 µs. CI
+  asserts `p95 <= 50 ms` for both. These are query/ranking/provider costs, not
+  end-to-end input/display latency.
+
 ## Required next acceptance work
 
 Latest appearance follow-up: monochrome light/dark palettes and translucency default on.
