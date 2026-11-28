@@ -481,6 +481,26 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73",
+      "name": "ansa-scripts",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "sourceInfo": "path",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "licenseComments": "Review status: reviewed; first-party workspace member; declared license: Apache-2.0; manifest declaration, not a legal review; Platform scope: declared-ci-target; Platforms: windows, macos, linux; Cargo source: path; License verbatim: Apache-2.0",
+      "comment": "Review status: reviewed; platform scope: declared-ci-target",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/ansa-scripts@0.1.0"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-Package-ansa-search-0.1.0-02ff4ac321",
       "name": "ansa-search",
       "versionInfo": "0.1.0",
@@ -497,6 +517,26 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:cargo/ansa-search@0.1.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b",
+      "name": "ansa-snippets",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "sourceInfo": "path",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "licenseComments": "Review status: reviewed; first-party workspace member; declared license: Apache-2.0; manifest declaration, not a legal review; Platform scope: declared-ci-target; Platforms: windows, macos, linux; Cargo source: path; License verbatim: Apache-2.0",
+      "comment": "Review status: reviewed; platform scope: declared-ci-target",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/ansa-snippets@0.1.0"
         }
       ]
     },
@@ -19846,7 +19886,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-ansa-search-0.1.0-02ff4ac321"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -23641,6 +23691,11 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-clipboard-0.1.0-62bdb4df59"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-ansa-coordinator-0.1.0-3e74f326a8"
     },
     {
@@ -23666,6 +23721,11 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-ansa-platform-windows-0.1.0-bf982a08cf"
     },
     {
@@ -23681,7 +23741,17 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-ansa-search-0.1.0-02ff4ac321"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b"
     },
     {
       "spdxElementId": "SPDXRef-Package-ansa-alpha-0.1.0-68e63e7d76",
@@ -23881,6 +23951,11 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-clipboard-0.1.0-62bdb4df59"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-ansa-platform-windows-0.1.0-bf982a08cf"
     },
     {
@@ -23941,6 +24016,11 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-platform-windows-0.1.0-bf982a08cf",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-clipboard-0.1.0-62bdb4df59"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-platform-windows-0.1.0-bf982a08cf",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-windows-0.61.3-7d0b45e1de"
     },
     {
@@ -23969,6 +24049,36 @@
       "relatedSpdxElement": "SPDXRef-Package-ansa-domain-0.1.0-ba91bfbffd"
     },
     {
+      "spdxElementId": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-domain-0.1.0-ba91bfbffd"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-search-0.1.0-02ff4ac321"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-serde-1.0.229-952e547b0a"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-serde-json-1.0.154-60c4594312"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-tempfile-3.27.0-fad2b121c1"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-windows-0.61.3-7d0b45e1de"
+    },
+    {
       "spdxElementId": "SPDXRef-Package-ansa-search-0.1.0-02ff4ac321",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-ansa-domain-0.1.0-ba91bfbffd"
@@ -23982,6 +24092,36 @@
       "spdxElementId": "SPDXRef-Package-ansa-search-0.1.0-02ff4ac321",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-serde-json-1.0.154-60c4594312"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-clipboard-0.1.0-62bdb4df59"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-domain-0.1.0-ba91bfbffd"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-search-0.1.0-02ff4ac321"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-serde-1.0.229-952e547b0a"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-serde-json-1.0.154-60c4594312"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-tempfile-3.27.0-fad2b121c1"
     },
     {
       "spdxElementId": "SPDXRef-Package-ansa-storage-0.1.0-e12f1c14fd",
@@ -24031,6 +24171,11 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-clipboard-0.1.0-62bdb4df59"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-ansa-core-0.1.0-a11713923f"
     },
     {
@@ -24057,6 +24202,16 @@
       "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-ansa-quicklinks-0.1.0-d554b80913"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-scripts-0.1.0-b2307a8b73"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ansa-snippets-0.1.0-402e9ab79b"
     },
     {
       "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
@@ -34182,6 +34337,6 @@
       "comment": "Review statuses are explicit per package. All third-party packages are unreviewed unless review-status.toml records evidence."
     }
   ],
-  "documentNamespace": "https://ansa.invalid/spdx/cargo-lock-lf-37e3ef6a33d2be3067863adaa1d1746b2bdd7eab51eecbfe2283a1e8d2724eda-1f03825a0ddb5e2fb25302ad92ef6084ba44ace7c7b8ce28f1d13d2fa046924a",
-  "comment": "Cargo.lock SHA-256 (LF-normalized, CRLF pairs only): 37e3ef6a33d2be3067863adaa1d1746b2bdd7eab51eecbfe2283a1e8d2724eda. SPDX content digest: 1f03825a0ddb5e2fb25302ad92ef6084ba44ace7c7b8ce28f1d13d2fa046924a."
+  "documentNamespace": "https://ansa.invalid/spdx/cargo-lock-lf-b9537ebc787f7e7178e9ddf49b17f5e8b4976a5aa330a85cf9c6c47cd782577a-a608f37d160bb739e12ff80355df0d59f51275019d2d9cca894dad57f7351111",
+  "comment": "Cargo.lock SHA-256 (LF-normalized, CRLF pairs only): b9537ebc787f7e7178e9ddf49b17f5e8b4976a5aa330a85cf9c6c47cd782577a. SPDX content digest: a608f37d160bb739e12ff80355df0d59f51275019d2d9cca894dad57f7351111."
 }
