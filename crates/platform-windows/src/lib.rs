@@ -51,11 +51,9 @@ mod focus;
 #[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
-mod insertion;
-#[cfg(windows)]
-mod window;
-#[cfg(windows)]
 mod icons;
+#[cfg(windows)]
+mod insertion;
 #[cfg(windows)]
 mod launch;
 #[cfg(windows)]
@@ -77,6 +75,8 @@ mod visibility;
 mod watch;
 #[cfg(windows)]
 mod win32;
+#[cfg(windows)]
+mod window;
 
 #[cfg(windows)]
 pub use backdrop::LauncherBackdrop;
@@ -90,6 +90,8 @@ pub use hotkey::{HotkeyError, HotkeyManager, HotkeyRegistration};
 pub use icons::{
     extract_icon_to_ico, validate_ico, MAX_ICON_DIMENSION, MAX_ICON_INDEX, MAX_ICO_BYTES,
 };
+#[cfg(windows)]
+pub use insertion::{insertion_target_from_focus, system_insertion_host, WindowsInsertionHost};
 #[cfg(windows)]
 pub use reveal::reveal_in_file_manager;
 pub use shortcut::{

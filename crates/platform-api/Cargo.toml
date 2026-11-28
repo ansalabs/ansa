@@ -12,6 +12,7 @@ name = "ansa_platform_api"
 path = "src/lib.rs"
 
 [dependencies]
+ansa-clipboard = { path = "../clipboard" }
 ansa-quicklinks = { path = "../quicklinks" }
 raw-window-handle = "0.6"
 

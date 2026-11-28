@@ -188,6 +188,7 @@ dependencies = [
 name = "ansa-platform-api"
 version = "0.1.0"
 dependencies = [
+ "ansa-clipboard",
  "ansa-platform-windows",
  "ansa-quicklinks",
  "libc",
@@ -206,6 +207,7 @@ dependencies = [
 name = "ansa-platform-windows"
 version = "0.1.0"
 dependencies = [
+ "ansa-clipboard",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-numerics",

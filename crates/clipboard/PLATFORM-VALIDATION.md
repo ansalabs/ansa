@@ -378,8 +378,10 @@ Remaining risks for these fixes:
   substitution, file growth or a pathological filesystem can still block or
   exceed the size hint; the deadline is checked only after the read returns.
 - The final insertion check and `send_paste` remain separate operations. The
-  host must enforce the expected-sequence check at its own paste boundary; no
-  production input-injection adapter is wired.
+  Windows host re-checks the expected clipboard sequence, foreground window,
+  secure desktop and IME state at its own paste boundary; a concurrent copy in
+  the remaining gap is undetectable. Automatic insertion still reports
+  `Unverified` because no destination evidence is observed.
 - The memory-only estimate assumes the vault's current encoded framing
   (hex-encoded nonce/tag plus a 64-byte conservative allowance). A future vault
   framing change could make the estimate low. Other secrets sharing the same
@@ -403,6 +405,86 @@ Remaining risks for these fixes:
   drain uses the owner reply as the barrier because the core protocol has no
   grab acknowledgement; a buggy or non-conforming server that reorders events
   and replies could weaken that barrier. No real X server was available here.
+
+## Phase 2 A3 — searchable history and Windows insertion host (2026-11-28)
+
+This branch adds `ClipboardService` in `crates/clipboard` and a Windows native
+insertion host in `crates/platform-windows/src/insertion.rs`, exposed through
+`ansa_platform_api::insertion`. The checked transaction stays in
+`crates/clipboard/src/insertion.rs`; the platform host only performs native
+operations.
+
+Proven by automated tests on this Windows host:
+
+- capture -> bounded search -> copy-only through `PasteTarget`, including a
+  write-only host whose `send_paste` returns `Unsupported`;
+- automatic insertion through that write-only host is `CopyFallback`, never
+  `Inserted`;
+- search inspects and decrypts at most the documented budget, returns
+  deterministic score/recency ordering, and returns recent rows for an empty
+  query;
+- search matches preview text, source application, format and shape summary;
+- locked and private-mode services return no matches; `preview` returns
+  `Locked`;
+- pause/private mode block capture; pin/delete/clear are reflected in history;
+- `ClipboardMatch`, `ClipboardService`, `ClipboardRow` and `ClipboardMode`
+  `Debug` output never contains the clipboard body;
+- Windows host: file-list writes are refused before the clipboard is touched, a
+  missing window is observed as absent, `send_paste` with a zero sequence is
+  `Failed`, `observe_insertion` is always `Unavailable`, the `INPUT` layout
+  matches Win32, and the owner-resolution, desktop-name and text-bound helpers
+  are unit-tested without touching the real clipboard.
+
+Commands run on this Windows host (2026-11-28, all exited 0):
+
+```text
+cargo fmt -p ansa-clipboard -p ansa-platform-api -p ansa-platform-windows -p ansa-ui-gpui
+cargo test -p ansa-clipboard --locked --offline
+  lib 111 passed, 2 ignored; public_api 5 passed; vault_modes 3 passed; doctest 1 passed
+cargo test -p ansa-platform-api --locked --offline
+  45 passed + 1 doctest
+cargo check -p ansa-platform-windows --locked --offline
+cargo check -p ansa-ui-gpui --locked --offline
+cargo clippy -p ansa-clipboard -p ansa-platform-api -p ansa-platform-windows \
+  --all-targets --locked --offline -- -D warnings
+```
+
+Additional focused runs: `cargo test -p ansa-platform-windows --lib` (138 passed,
+1 ignored) and `cargo test -p ansa-ui-gpui --lib views::clipboard` (4 passed).
+The ignored tests are the existing Windows clipboard read probe, the new
+real-clipboard service search probe and the new real-clipboard write probe.
+
+Compile-only or unsupported:
+
+- macOS/Linux `system_insertion_host()` is an explicit unsupported host:
+  `write_clipboard`/`send_paste` return `Unsupported`, `clipboard_sequence` is
+  `0`, `clipboard_owner` is `Unknown`, and `capture_insertion_target` is `None`.
+  No native write path is claimed.
+- Automatic insertion cannot be `Inserted` on Windows yet:
+  `observe_insertion` returns `Unavailable`, so a successful `SendInput` is
+  reported as `Unverified`.
+- The Windows host does not take an arbitrary launcher HWND for filtering; it
+  rejects a target owned by the current process, and
+  `capture_insertion_target(excluded, generation)` passes the launcher HWND to
+  the existing foreground capture. The checked transaction still re-verifies
+  the captured target identity.
+- There is no background clipboard listener, OS lock-event forwarding or shell
+  wiring in this branch. A0 must call `ClipboardService::poll` and forward lock
+  events.
+
+Manual acceptance still required:
+
+- Run the ignored real-clipboard search probe on a disposable workstation:
+  `cargo test -p ansa-clipboard --locked --offline -- --ignored real_clipboard_poll_and_search_probe`
+- Run the ignored Windows write probe (it overwrites the clipboard):
+  `cargo test -p ansa-platform-windows --locked --offline -- --ignored real_clipboard_write_probe`
+- End to end: copy text in Notepad, poll, search, then `Copy` and `Insert` back
+  into Notepad. Confirm copy-only works, automatic insertion reports
+  `Unverified` (never `Inserted`), an elevated target is denied by the
+  best-effort integrity check, and secure-desktop/IME state blocks paste.
+- Confirm owner reporting against a second process that takes ownership between
+  the write and the paste. `SendInput` itself is never exercised by the
+  automated test run.
 
 ## Required native acceptance (not run here)
 

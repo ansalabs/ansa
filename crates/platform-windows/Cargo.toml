@@ -12,6 +12,7 @@ name = "ansa_platform_windows"
 path = "src/lib.rs"
 
 [target.'cfg(windows)'.dependencies]
+ansa-clipboard = { path = "../clipboard" }
 windows = { version = "=0.61.3", features = [
     "Graphics_Effects",
     "System",

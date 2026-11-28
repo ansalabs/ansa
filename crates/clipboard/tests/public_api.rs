@@ -7,10 +7,10 @@ use std::process::Command;
 
 use ansa_clipboard::CapturePolicy;
 use ansa_clipboard::{
-    ClipboardContent, ClipboardError, ClipboardOwner, ClipboardSnapshot, ClipboardStore,
-    FocusOutcome, HostFailure, InsertionConfig, InsertionEvidence, InsertionHost, InsertionOutcome,
-    InsertionPolicy, InsertionTarget, MemorySealBackend, ObservedTarget, PasteAttempt,
-    TargetPermission, execute_insertion,
+    ClipboardContent, ClipboardError, ClipboardOwner, ClipboardService, ClipboardSnapshot,
+    ClipboardStore, FocusOutcome, HostFailure, InsertionConfig, InsertionEvidence, InsertionHost,
+    InsertionOutcome, InsertionPolicy, InsertionTarget, MemorySealBackend, ObservedTarget,
+    PasteAttempt, TargetPermission, execute_insertion,
 };
 
 fn locked_store(root: &Path) -> Result<ClipboardStore, ClipboardError> {
@@ -87,6 +87,33 @@ fn capture_filter_and_round_trip_through_the_public_api() {
     store.lock();
     assert!(store.is_locked());
     assert!(store.decrypt_item(id).is_err());
+}
+
+#[test]
+fn clipboard_service_exposes_searchable_history_through_the_public_api() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = MemorySealBackend::new();
+    let mut service = ClipboardService::open_with_backend(
+        dir.path(),
+        CapturePolicy::default(),
+        Box::new(backend),
+    )
+    .expect("service");
+
+    let report = service
+        .capture_snapshot(ClipboardSnapshot::text(1, "service search sentinel"), 1)
+        .expect("capture");
+    assert!(report.is_stored());
+    assert_eq!(service.items().len(), 1);
+
+    let matches = service.search("sentinel", 5).expect("search");
+    assert_eq!(matches.len(), 1);
+    assert!(matches[0].preview.contains("sentinel"));
+    assert!(matches[0].score > 0);
+    assert!(!format!("{matches:?}").contains("service search sentinel"));
+
+    assert_eq!(service.clear().expect("clear"), 1);
+    assert!(service.items().is_empty());
 }
 
 struct FakeHost {
