@@ -227,8 +227,9 @@ pub(crate) fn body(launcher: &Launcher, palette: Palette, cx: &mut Context<Launc
                         .when(row.pinned, |el| {
                             el.child(icon(Icon::Pin, 12., palette.subtle))
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.select_feature_row(index);
+                            crate::compat::focus(window, &this.input.focus_handle(cx), cx);
                             cx.notify();
                         }))
                         .into_any_element(),
