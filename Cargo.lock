@@ -91,6 +91,7 @@ dependencies = [
  "ansa-domain",
  "ansa-emoji",
  "ansa-onboarding",
+ "ansa-platform-api",
  "ansa-platform-windows",
  "ansa-quicklinks",
  "ansa-registry",
