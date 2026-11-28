@@ -78,7 +78,7 @@ pub fn clipboard_commands(matches: &[ClipboardMatch]) -> Vec<Command> {
                 hit.item.summary.label(),
                 pinned
             ))
-            .with_keywords(["clipboard", "paste", source]),
+            .with_keywords([source]),
         );
     }
     commands

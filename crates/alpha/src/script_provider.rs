@@ -69,8 +69,7 @@ pub fn script_commands(library: &ScriptLibrary) -> Vec<Command> {
                 namespace: "script".into(),
             },
         )
-        .with_subtitle(summary(script))
-        .with_keywords(["script", "run"]);
+        .with_subtitle(summary(script));
         if let Some(keyword) = &script.keyword {
             command = command.with_alias(keyword);
         }

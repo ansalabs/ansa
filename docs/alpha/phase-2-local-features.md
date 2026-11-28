@@ -138,5 +138,11 @@ explicitly with `--ignored`. Cross-target `cargo check` for
   `Unverified` unless the post-action read confirms it.
 - The explicit mode list is bounded and rendered without virtualization (200
   rows maximum). Large-history performance is not measured.
+- Inline creation is intentionally minimal: snippet bodies are single-line, and
+  script arguments are whitespace-split without quoting. A full editor is future
+  work.
+- Feature rows use generic command kinds; drag/drop, multi-select, rich
+  previews, pinned-snippet ordering and script environment editing are not
+  implemented.
 - No cross-platform native acceptance, no installer and no two-week dogfood
   evidence.

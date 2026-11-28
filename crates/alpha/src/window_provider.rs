@@ -75,7 +75,7 @@ pub fn window_commands(windows: &[WindowInfo]) -> Vec<Command> {
                 state_label(window.state),
                 display
             ))
-            .with_keywords(["window", "focus"]),
+            .with_keywords(["focus"]),
         );
     }
     commands

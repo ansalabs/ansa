@@ -72,7 +72,6 @@ pub fn snippet_commands(library: &SnippetLibrary) -> Vec<Command> {
                 .tags()
                 .iter()
                 .cloned()
-                .chain(std::iter::once("snippet".to_owned()))
                 .chain(std::iter::once(excerpt(
                     snippet.body(),
                     MAX_SEARCH_EXCERPT_CHARS,
