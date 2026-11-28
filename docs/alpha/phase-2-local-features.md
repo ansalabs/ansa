@@ -20,10 +20,12 @@ The parallel seam and file ownership are in
 | A6 Window management | Feature Agent A6 | `feat/a6-windows` (`bedec61`) | `platform-api` window contract + Windows/macOS/X11 adapters, view model |
 | A0 Integration | Integration | `phase-2/integration` | Providers, persistence, shell modes, poller, smoke stages, docs |
 
-Merge order followed the contract: A3 first, then A4; A5 and A6 merged
-independently. A4 was merged before the shell integration but after its own
-branch tests passed; it depends only on the Phase 0 `PasteTarget`, which A3 did
-not change.
+Merge order was adjusted to the actual dependency: A4 was merged first because
+it depends only on the Phase 0 `PasteTarget`, which A3 did not change; A3 then
+merged its service and host without touching the snippets branch. A5 and A6
+merged independently. A0 integration followed. The planned A3-before-A4 order
+was therefore not needed for the insert path, and no `PasteTarget` signature
+changed after publication.
 
 ## Landed integration
 
