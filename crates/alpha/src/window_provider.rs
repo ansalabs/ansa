@@ -100,8 +100,8 @@ mod tests {
     fn commands_include_the_manager_and_each_window() {
         let windows = vec![WindowInfo::new(
             42,
-            "Notes".into(),
-            "notepad".into(),
+            "Notes",
+            "notepad",
             7,
             WindowBounds {
                 x: 0,
