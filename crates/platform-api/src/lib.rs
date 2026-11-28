@@ -25,6 +25,8 @@
 
 pub mod host_lifecycle;
 pub mod hotkey;
+pub mod insertion;
+pub mod window;
 
 mod opener;
 pub use opener::{NativeOpenerProbe, OpenerCapabilities};

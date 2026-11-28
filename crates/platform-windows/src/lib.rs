@@ -51,6 +51,10 @@ mod focus;
 #[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
+mod insertion;
+#[cfg(windows)]
+mod window;
+#[cfg(windows)]
 mod icons;
 #[cfg(windows)]
 mod launch;

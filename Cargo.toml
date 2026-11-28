@@ -6,13 +6,13 @@ members = [
     "crates/platform-api", "crates/platform-windows", "crates/ui-components", "crates/ui-gpui",
     "crates/registry", "crates/coordinator", "crates/storage", "crates/quicklinks",
     "crates/emoji", "crates/onboarding", "crates/alpha", "crates/vault", "crates/clipboard",
-    "crates/tools",
+    "crates/snippets", "crates/scripts", "crates/tools",
 ]
 default-members = [
     "apps/cli", "crates/domain", "crates/search", "crates/core", "crates/platform-api",
     "crates/platform-windows", "crates/registry", "crates/coordinator", "crates/storage",
     "crates/quicklinks", "crates/emoji", "crates/onboarding", "crates/alpha", "crates/vault",
-    "crates/clipboard", "crates/tools",
+    "crates/clipboard", "crates/snippets", "crates/scripts", "crates/tools",
 ]
 
 [workspace.package]

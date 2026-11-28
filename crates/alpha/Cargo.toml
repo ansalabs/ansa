@@ -23,6 +23,9 @@ ansa-onboarding = { path = "../onboarding", version = "0.1.0" }
 ansa-platform-windows = { path = "../platform-windows", version = "0.1.0" }
 ansa-tools = { path = "../tools", version = "0.1.0" }
 ansa-vault = { path = "../vault", version = "0.1.0" }
+ansa-clipboard = { path = "../clipboard", version = "0.1.0" }
+ansa-snippets = { path = "../snippets", version = "0.1.0" }
+ansa-scripts = { path = "../scripts", version = "0.1.0" }
 
 [dev-dependencies]
 tempfile = "3"

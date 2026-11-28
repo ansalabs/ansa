@@ -85,6 +85,7 @@ dependencies = [
 name = "ansa-alpha"
 version = "0.1.0"
 dependencies = [
+ "ansa-clipboard",
  "ansa-coordinator",
  "ansa-core",
  "ansa-domain",
@@ -93,7 +94,9 @@ dependencies = [
  "ansa-platform-windows",
  "ansa-quicklinks",
  "ansa-registry",
+ "ansa-scripts",
  "ansa-search",
+ "ansa-snippets",
  "ansa-storage",
  "ansa-tools",
  "ansa-vault",
@@ -224,12 +227,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ansa-scripts"
+version = "0.1.0"
+dependencies = [
+ "ansa-domain",
+ "ansa-search",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "ansa-search"
 version = "0.1.0"
 dependencies = [
  "ansa-domain",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ansa-snippets"
+version = "0.1.0"
+dependencies = [
+ "ansa-clipboard",
+ "ansa-domain",
+ "ansa-search",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
