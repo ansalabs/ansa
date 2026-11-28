@@ -51,11 +51,9 @@ mod focus;
 #[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
-mod insertion;
-#[cfg(windows)]
-mod window;
-#[cfg(windows)]
 mod icons;
+#[cfg(windows)]
+mod insertion;
 #[cfg(windows)]
 mod launch;
 #[cfg(windows)]
@@ -77,6 +75,8 @@ mod visibility;
 mod watch;
 #[cfg(windows)]
 mod win32;
+#[cfg(windows)]
+pub mod window;
 
 #[cfg(windows)]
 pub use backdrop::LauncherBackdrop;
