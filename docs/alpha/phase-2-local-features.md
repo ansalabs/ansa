@@ -125,6 +125,37 @@ explicitly with `--ignored`. Cross-target `cargo check` for
 `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin` passed for
 `ansa-platform-api` in the A6 report.
 
+## Clipboard History surface (28 November)
+
+The clipboard mode was rebuilt as a dedicated split surface rather than a
+generic feature list:
+
+- Header: back control, autofocus filter field (`Type to filter entries…`) and
+  an `All Types` dropdown (All Types / Text / Link / Image).
+- Left pane (~292 px): newest-first scrollable rows with Today / Yesterday /
+  date groups, per-type icons, single-line ellipsized labels, pin marker and a
+  clear selection highlight.
+- Right pane: selected-item preview above an Information section with aligned
+  Source (when known), Type, Characters, Words, Dimensions (when known), URL
+  (links) and Copied rows.
+- Text: document icon, wrapping monospace preview, exact metadata character
+  count and a word count over the bounded preview (64 KiB cap).
+- Link: detected locally from an `http(s)://` first line; large link card with
+  domain/URL and a readable fallback. **No favicon or OpenGraph metadata is
+  fetched** because this build is offline; the card says so.
+- Image: the UI models an Image type and shows a centered explicit unsupported
+  state. **Image capture is still not implemented in `ansa-clipboard`**, so no
+  real image row can be produced in this build.
+- Footer: `Clipboard History`, `Paste ↵` and `Actions Ctrl+K`.
+- Keyboard: Up/Down update the preview, Enter pastes, Esc closes the overlay or
+  leaves the mode; Ctrl+K opens a keyboard action menu (Paste, Copy, Pin,
+  Delete, Clear, Pause, Private, Filter, Refresh). The dropdown is also
+  clickable.
+
+Day grouping and copied times use UTC because the launcher has no local-time
+dependency; a user near midnight may see a UTC-based boundary. Image preview,
+favicons and link metadata are follow-up work tied to the backend, not layout.
+
 ## First dogfood follow-up (28 November)
 
 Four issues found in the first manual pass were fixed:

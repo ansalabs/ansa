@@ -25,6 +25,11 @@ impl Launcher {
         if self.setup.is_some() {
             return;
         }
+        if self.clipboard_menu_open() {
+            self.clipboard_menu_navigate(delta);
+            cx.notify();
+            return;
+        }
         if self.local.mode.is_some() {
             self.feature_navigate(delta);
             cx.notify();
@@ -93,6 +98,11 @@ impl Launcher {
             return;
         }
         if self.setup.is_some() {
+            return;
+        }
+        if self.clipboard_menu_open() {
+            self.clipboard_menu_navigate(if first { -10_000 } else { 10_000 });
+            cx.notify();
             return;
         }
         if self.local.mode.is_some() {
@@ -174,6 +184,17 @@ impl Launcher {
         }
         if self.emoji_query.is_some() {
             self.status = "Emoji mode: use Up/Down and Enter to copy".into();
+            cx.notify();
+            return;
+        }
+        if matches!(
+            self.local
+                .mode
+                .as_ref()
+                .map(crate::feature_mode::FeatureMode::kind),
+            Some(crate::feature_mode::FeatureKind::Clipboard)
+        ) {
+            self.toggle_clipboard_menu();
             cx.notify();
             return;
         }
@@ -328,6 +349,8 @@ impl Launcher {
         }
         if self.panel.is_some() {
             self.close_actions(window, cx);
+        } else if self.close_clipboard_overlays() {
+            compat::focus(window, &self.input.focus_handle(cx), cx);
         } else if self.local.mode.is_some() {
             self.input.update(cx, |input, cx| input.clear(window, cx));
             compat::focus(window, &self.input.focus_handle(cx), cx);

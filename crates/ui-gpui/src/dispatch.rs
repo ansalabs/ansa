@@ -79,6 +79,10 @@ impl Launcher {
             self.copy_emoji(cx);
             return;
         }
+        if self.clipboard_menu_open() {
+            self.execute_clipboard_menu(window, cx);
+            return;
+        }
         if self.local.mode.is_some() {
             self.feature_activate(window, cx);
             return;

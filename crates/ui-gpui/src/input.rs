@@ -25,13 +25,14 @@ impl Launcher {
         if self.panel.is_some() {
             self.close_actions(window, cx);
         }
+        self.local.clipboard_type_open = false;
         let token = self.engine.set_query(query);
         self.refresh_provider_results(token);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.emoji_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.detail = None;
         self.update_emoji();
-        self.update_feature_mode();
+        self.update_feature_mode(cx);
         #[cfg(feature = "upstream-candidate")]
         {
             self.selection_announcement = None;

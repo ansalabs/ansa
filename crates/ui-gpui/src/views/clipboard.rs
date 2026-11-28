@@ -13,6 +13,8 @@
 
 use std::fmt;
 
+use ansa_snippets::PlaceholderContext;
+
 use super::FeatureView;
 
 pub(crate) const VIEW: FeatureView = FeatureView {
@@ -27,18 +29,152 @@ pub(crate) const VIEW: FeatureView = FeatureView {
 ///
 /// `preview` is plaintext for display. `Debug` prints its length, never its
 /// content.
+/// Classification used by the clipboard surface and its type filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClipboardKind {
+    /// Plain text.
+    Text,
+    /// Text whose first line is an HTTP(S) URL.
+    Link,
+    /// Image content; capture is not implemented yet.
+    Image,
+}
+
+impl ClipboardKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Link => "Link",
+            Self::Image => "Image",
+        }
+    }
+
+    /// Detects a link from a preview's first line.
+    pub(crate) fn from_text(preview: &str) -> Self {
+        let first = preview.lines().next().unwrap_or_default().trim();
+        let lower = first.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            Self::Link
+        } else {
+            Self::Text
+        }
+    }
+}
+
+/// One value in the “All Types” filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ClipboardTypeFilter {
+    /// Every kind.
+    #[default]
+    All,
+    /// Plain text only.
+    Text,
+    /// Links only.
+    Link,
+    /// Images only.
+    Image,
+}
+
+impl ClipboardTypeFilter {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All Types",
+            Self::Text => "Text",
+            Self::Link => "Link",
+            Self::Image => "Image",
+        }
+    }
+
+    pub(crate) fn matches(self, kind: ClipboardKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Text => kind == ClipboardKind::Text,
+            Self::Link => kind == ClipboardKind::Link,
+            Self::Image => kind == ClipboardKind::Image,
+        }
+    }
+
+    /// Next filter in menu order.
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::All => Self::Text,
+            Self::Text => Self::Link,
+            Self::Link => Self::Image,
+            Self::Image => Self::All,
+        }
+    }
+}
+
+/// Full selected-item projection, loaded only when the selection changes.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ClipboardPreview {
+    /// Item classification.
+    pub(crate) kind: ClipboardKind,
+    /// Bounded full text or URL.
+    pub(crate) text: String,
+    /// Exact character count from metadata when available.
+    pub(crate) characters: usize,
+    /// Word count over the loaded text.
+    pub(crate) words: usize,
+    /// Image dimensions when known.
+    pub(crate) dimensions: Option<(u32, u32)>,
+    /// Full URL for link rows.
+    pub(crate) url: Option<String>,
+    /// Whether the displayed text was capped.
+    pub(crate) truncated: bool,
+    /// Source application, when known.
+    pub(crate) source: Option<String>,
+    /// Capture time.
+    pub(crate) captured_at: u64,
+    /// Whether the item is pinned.
+    pub(crate) pinned: bool,
+}
+
+impl fmt::Debug for ClipboardPreview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ClipboardPreview")
+            .field("kind", &self.kind)
+            .field("text_chars", &self.text.chars().count())
+            .field("characters", &self.characters)
+            .field("words", &self.words)
+            .field("dimensions", &self.dimensions)
+            .field("truncated", &self.truncated)
+            .field("source", &self.source)
+            .field("captured_at", &self.captured_at)
+            .finish()
+    }
+}
+
+impl ClipboardPreview {
+    /// Human-readable copied time, UTC.
+    pub(crate) fn copied_label(&self, now: u64) -> String {
+        copied_label(self.captured_at, now)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ClipboardRow {
     /// Clipboard item identifier.
     pub(crate) id: u64,
     /// Bounded decrypted preview.
     pub(crate) preview: String,
+    /// Single-line list label.
+    pub(crate) label: String,
+    /// Row classification.
+    pub(crate) kind: ClipboardKind,
     /// Sanitized source application, when known.
     pub(crate) source: Option<String>,
     /// Format label such as `text` or `file-list`.
     pub(crate) format: String,
     /// Shape summary such as `42 characters`.
     pub(crate) summary: String,
+    /// Exact text character count from metadata, when known.
+    pub(crate) characters: Option<usize>,
+    /// Image dimensions, when known.
+    pub(crate) dimensions: Option<(u32, u32)>,
+    /// Full URL for link rows.
+    pub(crate) url: Option<String>,
     /// Whether the row is pinned against automatic eviction.
     pub(crate) pinned: bool,
     /// Capture time in seconds, used for recency ordering.
@@ -53,9 +189,39 @@ impl fmt::Debug for ClipboardRow {
             .field("preview_chars", &self.preview.chars().count())
             .field("source", &self.source)
             .field("format", &self.format)
+            .field("kind", &self.kind)
             .field("pinned", &self.pinned)
             .field("captured_at", &self.captured_at)
             .finish()
+    }
+}
+
+fn utc_date(epoch_seconds: u64) -> String {
+    PlaceholderContext::new(epoch_seconds).date()
+}
+
+fn utc_time(epoch_seconds: u64) -> String {
+    PlaceholderContext::new(epoch_seconds).time()
+}
+
+/// Day bucket label used by the history list and copied-time row.
+pub(crate) fn day_label(captured_at: u64, now: u64) -> String {
+    let date = utc_date(captured_at);
+    if date == utc_date(now) {
+        "Today".to_owned()
+    } else if date == utc_date(now.saturating_sub(86_400)) {
+        "Yesterday".to_owned()
+    } else {
+        date
+    }
+}
+
+/// Compact copied time for the Information panel.
+pub(crate) fn copied_label(captured_at: u64, now: u64) -> String {
+    let day = day_label(captured_at, now);
+    match day.as_str() {
+        "Today" | "Yesterday" => format!("{day}, {}", utc_time(captured_at)),
+        _ => format!("{day}, {}", utc_time(captured_at)),
     }
 }
 
@@ -126,6 +292,9 @@ pub(crate) struct ClipboardMode {
     private: bool,
     locked: bool,
     status: ClipboardStatus,
+    type_filter: ClipboardTypeFilter,
+    preview: Option<ClipboardPreview>,
+    now: u64,
 }
 
 impl fmt::Debug for ClipboardMode {
@@ -139,6 +308,9 @@ impl fmt::Debug for ClipboardMode {
             .field("private", &self.private)
             .field("locked", &self.locked)
             .field("status", &self.status)
+            .field("type_filter", &self.type_filter)
+            .field("has_preview", &self.preview.is_some())
+            .field("now", &self.now)
             .finish_non_exhaustive()
     }
 }
@@ -155,15 +327,75 @@ impl ClipboardMode {
             private: false,
             locked: false,
             status: ClipboardStatus::Idle,
+            type_filter: ClipboardTypeFilter::All,
+            preview: None,
+            now: 0,
         };
         mode.recompute_visible();
         mode
     }
 
-    /// Replace the rows after a service refresh or search.
+    /// Replace the rows after a service refresh or search, keeping the selected
+    /// identity when it still exists.
     pub(crate) fn set_rows(&mut self, rows: Vec<ClipboardRow>) {
+        let selected_id = self.selected().map(|row| row.id);
         self.rows = rows;
         self.recompute_visible();
+        if let Some(id) = selected_id
+            && let Some(index) = self
+                .visible
+                .iter()
+                .position(|index| self.rows.get(*index).is_some_and(|row| row.id == id))
+        {
+            self.selected = index;
+        }
+    }
+
+    /// Set the UTC “now” used by day grouping and copied-time labels.
+    pub(crate) fn set_now(&mut self, now: u64) {
+        self.now = now;
+    }
+
+    /// Current UTC “now”.
+    pub(crate) fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// Current type filter.
+    pub(crate) fn type_filter(&self) -> ClipboardTypeFilter {
+        self.type_filter
+    }
+
+    /// Change the type filter and reset selection to the first match.
+    pub(crate) fn set_type_filter(&mut self, filter: ClipboardTypeFilter) {
+        self.type_filter = filter;
+        self.selected = 0;
+        self.recompute_visible();
+    }
+
+    /// Cycle the type filter (keyboard fallback for the dropdown).
+    pub(crate) fn cycle_type_filter(&mut self) {
+        self.set_type_filter(self.type_filter.next());
+    }
+
+    /// Full selected-item preview, when loaded by A0.
+    pub(crate) fn preview(&self) -> Option<&ClipboardPreview> {
+        self.preview.as_ref()
+    }
+
+    /// Replace the selected-item preview.
+    pub(crate) fn set_preview(&mut self, preview: Option<ClipboardPreview>) {
+        self.preview = preview;
+    }
+
+    /// Day label for a row at the current UTC time.
+    pub(crate) fn day_label(&self, captured_at: u64) -> String {
+        day_label(captured_at, self.now)
+    }
+
+    /// Copied-time label for a row at the current UTC time.
+    pub(crate) fn copied_label(&self, captured_at: u64) -> String {
+        copied_label(captured_at, self.now)
     }
 
     /// Rows currently kept by the model, before the display filter.
@@ -313,21 +545,26 @@ impl ClipboardMode {
         let bounded: String = self.query.chars().take(128).collect();
         let query = normalize(&bounded);
         self.visible.clear();
-        if query.is_empty() {
-            self.visible.extend(0..self.rows.len());
-        } else {
-            for (index, row) in self.rows.iter().enumerate() {
-                let preview = normalize(&row.preview);
-                let source = row.source.as_deref().map_or_else(String::new, normalize);
-                let format = normalize(&row.format);
-                let summary = normalize(&row.summary);
-                if preview.contains(&query)
-                    || source.contains(&query)
-                    || format.contains(&query)
-                    || summary.contains(&query)
-                {
-                    self.visible.push(index);
-                }
+        for (index, row) in self.rows.iter().enumerate() {
+            if !self.type_filter.matches(row.kind) {
+                continue;
+            }
+            if query.is_empty() {
+                self.visible.push(index);
+                continue;
+            }
+            let preview = normalize(&row.preview);
+            let label = normalize(&row.label);
+            let source = row.source.as_deref().map_or_else(String::new, normalize);
+            let format = normalize(&row.format);
+            let summary = normalize(&row.summary);
+            if preview.contains(&query)
+                || label.contains(&query)
+                || source.contains(&query)
+                || format.contains(&query)
+                || summary.contains(&query)
+            {
+                self.visible.push(index);
             }
         }
         if self.visible.is_empty() {
@@ -380,12 +617,19 @@ mod tests {
     use super::*;
 
     fn row(id: u64, preview: &str, pinned: bool, captured_at: u64) -> ClipboardRow {
+        let kind = ClipboardKind::from_text(preview);
         ClipboardRow {
             id,
             preview: preview.to_owned(),
+            label: preview.lines().next().unwrap_or_default().to_owned(),
+            kind,
             source: None,
             format: "text".to_owned(),
             summary: format!("{} characters", preview.chars().count()),
+            characters: Some(preview.chars().count()),
+            dimensions: None,
+            url: (kind == ClipboardKind::Link)
+                .then(|| preview.lines().next().unwrap_or_default().to_owned()),
             pinned,
             captured_at,
         }
@@ -430,6 +674,47 @@ mod tests {
             Some(ClipboardAction::Delete { id: 7 })
         );
         assert_eq!(mode.clear(), ClipboardAction::Clear);
+    }
+
+    #[test]
+    fn type_filter_narrows_visible_rows_and_keeps_selection_valid() {
+        let mut mode = ClipboardMode::open(vec![
+            row(1, "plain text", false, 1),
+            row(2, "https://example.test/docs", false, 2),
+        ]);
+        assert_eq!(mode.visible_len(), 2);
+        mode.set_type_filter(ClipboardTypeFilter::Link);
+        assert_eq!(mode.visible_len(), 1);
+        assert_eq!(mode.selected().map(|row| row.id), Some(2));
+        mode.set_type_filter(ClipboardTypeFilter::Image);
+        assert_eq!(mode.visible_len(), 0);
+        assert!(mode.selected().is_none());
+        mode.cycle_type_filter();
+        assert_eq!(mode.type_filter(), ClipboardTypeFilter::All);
+    }
+
+    #[test]
+    fn link_rows_are_detected_from_the_first_line() {
+        assert_eq!(
+            ClipboardKind::from_text("https://example.test/docs\nmore"),
+            ClipboardKind::Link
+        );
+        assert_eq!(
+            ClipboardKind::from_text("HTTP://EXAMPLE.TEST"),
+            ClipboardKind::Link
+        );
+        assert_eq!(
+            ClipboardKind::from_text("not a link https://example.test"),
+            ClipboardKind::Text
+        );
+    }
+
+    #[test]
+    fn day_labels_are_utc_and_cover_today_yesterday() {
+        let now = 100 * 86_400 + 12 * 3_600;
+        assert_eq!(day_label(now, now), "Today");
+        assert_eq!(day_label(now - 86_400, now), "Yesterday");
+        assert_eq!(copied_label(now, now), "Today, 12:00:00");
     }
 
     #[test]

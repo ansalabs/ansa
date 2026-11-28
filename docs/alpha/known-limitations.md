@@ -121,12 +121,16 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   clipboard history are sealed with Windows DPAPI. Any same-user process can
   decrypt them; `lock()` is a session gate, not cryptographic re-authentication.
   There is no cross-user/machine recovery or backup migration yet.
-- **Clipboard capture is a poll, not an OS listener.** History has a searchable
-  UI and a 700 ms UI-thread poll. There is no platform clipboard event stream,
-  no image capture, and file-list insertion is unsupported. Heuristics are not
-  proof of sensitivity; pause and private mode are persisted in settings and
-  re-applied before capture resumes. Disabling private mode may still capture
-  whatever remains on the OS clipboard at that moment.
+- **Clipboard capture is a poll, not an OS listener.** History has a split
+  search/preview UI and a 700 ms UI-thread poll. There is no platform clipboard
+  event stream, no image capture, and file-list insertion is unsupported.
+  The Image filter opens an explicit “not implemented” state rather than
+  fabricating thumbnails. Link rows are detected from an `http(s)://` first
+  line; favicons and page metadata are not fetched offline. Day groups and
+  copied times are UTC. Heuristics are not proof of sensitivity; pause and
+  private mode are persisted in settings and re-applied before capture resumes.
+  Disabling private mode may still capture whatever remains on the OS clipboard
+  at that moment.
 - **Insertion evidence is incomplete.** A Windows clipboard/target/`SendInput`
   host exists, but no destination oracle confirms that text arrived. The
   transaction therefore reports `Inserted` only in fake-host tests; production

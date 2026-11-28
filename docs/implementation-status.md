@@ -159,7 +159,10 @@ history, snippets, scripts and window actions now register providers, join the
 shared search path and have explicit keyboard modes (`clipboard`, `snippets`,
 `scripts`, `windows`). Snippets and scripts persist through revisioned generic
 records; clipboard history is vault-sealed and polled while the launcher runs.
-All text insertion uses the shared copy-first transaction.
+The clipboard surface is a split list/preview view with type filters, day
+groups and an Information panel; links are detected locally, while image
+capture and offline favicon/metadata fetching remain unsupported. All text
+insertion uses the shared copy-first transaction.
 
 - `cargo test --workspace --locked --offline --no-fail-fast` — every result line
   passed; focused counts include clipboard 111+2 ignored, snippets 20, scripts

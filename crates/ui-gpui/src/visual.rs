@@ -118,6 +118,11 @@ icons! {
     Glass => "glass",
     Theme => "theme",
     Warning => "warning",
+    Doc => "doc",
+    Image => "image",
+    Clipboard => "clipboard",
+    Layers => "layers",
+    ChevronDown => "chevron-down",
 }
 
 pub(crate) fn icon(glyph: Icon, size: f32, color: Hsla) -> Div {

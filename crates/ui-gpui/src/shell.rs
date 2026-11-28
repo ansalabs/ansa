@@ -1012,6 +1012,8 @@ impl Render for Launcher {
         let emoji_count = self.emoji_results.len();
         let feature = self.local.mode.as_ref();
         let is_feature = feature.is_some();
+        let is_clipboard =
+            feature.is_some_and(|mode| mode.kind() == crate::feature_mode::FeatureKind::Clipboard);
         let feature_label = feature.map_or("", |mode| mode.kind().label());
         let feature_hint = feature.map_or("", |mode| mode.kind().hint());
         let feature_primary = feature.map_or("", |mode| mode.kind().primary_label());
@@ -1296,6 +1298,9 @@ impl Render for Launcher {
                     .when(show_back, |el| el.child(search_back))
                     .when(!show_back, |el| el.child(icon(Icon::Search, 18., palette.subtle)))
                     .child(div().flex_1().min_w_0().when(is_calculator, |el| el.font_family(visual::MONO)).child(self.input.clone()))
+                    .when(is_clipboard, |el| {
+                        el.child(clipboard_surface::header_dropdown(self, palette, cx))
+                    })
                     .when(show_hotkey, |el| el.child(keys(&["Ctrl", "Space"], palette))),
             )
             .when(self.setup.is_some() || self.detail.is_some() || is_emoji || is_calculator, |el| el.child(
@@ -1543,7 +1548,10 @@ impl Render for Launcher {
                             .aria_label(format!("Cannot calculate: {error}"));
                         el.child(alert)
                     })
-                    .when(is_feature, |el| {
+                    .when(is_clipboard, |el| {
+                        el.child(clipboard_surface::body(self, palette, cx))
+                    })
+                    .when(is_feature && !is_clipboard, |el| {
                         let theme = Palette::new(self.light).theme;
                         let list = div()
                             .id("feature-list")
@@ -1804,23 +1812,41 @@ impl Render for Launcher {
                     })
                     .when_some(self.panel.as_ref(), |el, panel| el.child(self.actions_panel(panel, palette, window, cx))),
             )
-            .child(
-                div()
-                    .h(px(42.))
-                    .flex_none()
-                    .px_3()
-                    .bg(if self.glass { palette.footer.opacity(0.70) } else { palette.footer })
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_xs()
-                    .child(icon(Icon::Ansa, 16., palette.subtle))
-                    .gap_2()
-                    .child(status_node)
-                    .child(div().flex().items_center().gap_1().child(theme_button).child(appearance_button).children(primary_button).child(actions_button)),
-            )
+            .when(is_clipboard, |el| {
+                el.child(clipboard_surface::footer(self, palette, cx))
+            })
+            .when(!is_clipboard, |el| {
+                el.child(
+                    div()
+                        .h(px(42.))
+                        .flex_none()
+                        .px_3()
+                        .bg(if self.glass {
+                            palette.footer.opacity(0.70)
+                        } else {
+                            palette.footer
+                        })
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_xs()
+                        .child(icon(Icon::Ansa, 16., palette.subtle))
+                        .gap_2()
+                        .child(status_node)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(theme_button)
+                                .child(appearance_button)
+                                .children(primary_button)
+                                .child(actions_button),
+                        ),
+                )
+            })
     }
 }
 

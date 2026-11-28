@@ -26,7 +26,10 @@ use ansa_snippets::{PlaceholderContext, SnippetId, SnippetLibrary, expand_placeh
 use ansa_storage::{SettingKey, SettingValue};
 use gpui::{ClipboardItem, Context, Window};
 
-use crate::views::clipboard::{ClipboardAction, ClipboardMode, ClipboardRow, ClipboardStatus};
+use crate::views::clipboard::{
+    ClipboardAction, ClipboardKind, ClipboardMode, ClipboardPreview, ClipboardRow, ClipboardStatus,
+    ClipboardTypeFilter,
+};
 use crate::views::scripts::{
     ConsoleStream, ScriptAction, ScriptConsoleEvent, ScriptIntent, ScriptRow, ScriptsMode,
 };
@@ -35,6 +38,22 @@ use crate::views::windows::{WindowMode, WindowRow};
 
 /// Maximum rows kept in one feature surface.
 pub(crate) const MAX_FEATURE_ROWS: usize = 200;
+/// Maximum characters decrypted for one preview pane.
+pub(crate) const MAX_CLIPBOARD_PREVIEW_CHARS: usize = 64 * 1024;
+
+/// One keyboard action in the clipboard action menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClipboardMenuAction {
+    Paste,
+    Copy,
+    Pin,
+    Delete,
+    Clear,
+    Pause,
+    Private,
+    CycleType,
+    Refresh,
+}
 
 /// One bounded, rendered row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,14 +261,14 @@ fn one_line(value: &str, limit: usize) -> String {
 
 fn clipboard_row_view(row: &ClipboardRow, selected: bool) -> FeatureRowView {
     FeatureRowView {
-        title: one_line(&row.preview, 96),
+        title: one_line(&row.label, 120),
         subtitle: format!(
             "{} · {}{}",
             row.source.as_deref().unwrap_or("unknown source"),
             row.summary,
             if row.pinned { " · pinned" } else { "" }
         ),
-        trailing: row.format.clone(),
+        trailing: row.kind.label().to_owned(),
         selected,
     }
 }
@@ -308,6 +327,8 @@ pub(crate) struct LocalFeatures {
     pub(crate) invocation: u64,
     pub(crate) warning: Option<String>,
     pub(crate) script_poll: u64,
+    pub(crate) clipboard_menu: Option<usize>,
+    pub(crate) clipboard_type_open: bool,
     pub(crate) snippets_attempted: bool,
     pub(crate) scripts_attempted: bool,
     pub(crate) clipboard_attempted: bool,
@@ -326,6 +347,8 @@ impl Default for LocalFeatures {
             invocation: 0,
             warning: None,
             script_poll: 0,
+            clipboard_menu: None,
+            clipboard_type_open: false,
             snippets_attempted: false,
             scripts_attempted: false,
             clipboard_attempted: false,
@@ -342,18 +365,46 @@ pub(crate) fn unix_now() -> u64 {
 fn clipboard_rows(matches: &[ansa_clipboard::ClipboardMatch]) -> Vec<ClipboardRow> {
     matches
         .iter()
-        .map(|hit| ClipboardRow {
-            id: hit.item.id,
-            preview: hit.preview.clone(),
-            source: hit
-                .item
-                .source
-                .as_ref()
-                .map(|source| source.name().to_owned()),
-            format: hit.item.format.label().to_owned(),
-            summary: hit.item.summary.label(),
-            pinned: hit.item.pinned,
-            captured_at: hit.item.captured_at,
+        .map(|hit| {
+            let kind = if hit.item.format == ansa_clipboard::ClipboardFormat::Image {
+                crate::views::clipboard::ClipboardKind::Image
+            } else {
+                crate::views::clipboard::ClipboardKind::from_text(&hit.preview)
+            };
+            let label = match kind {
+                crate::views::clipboard::ClipboardKind::Image => hit.item.summary.label(),
+                _ => one_line(&hit.preview, 120),
+            };
+            let characters = match hit.item.summary {
+                ansa_clipboard::ItemSummary::Text { characters } => Some(characters),
+                _ => None,
+            };
+            let url = (kind == crate::views::clipboard::ClipboardKind::Link).then(|| {
+                hit.preview
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            });
+            ClipboardRow {
+                id: hit.item.id,
+                preview: hit.preview.clone(),
+                label,
+                kind,
+                source: hit
+                    .item
+                    .source
+                    .as_ref()
+                    .map(|source| source.name().to_owned()),
+                format: hit.item.format.label().to_owned(),
+                summary: hit.item.summary.label(),
+                characters,
+                dimensions: None,
+                url,
+                pinned: hit.item.pinned,
+                captured_at: hit.item.captured_at,
+            }
         })
         .collect()
 }
@@ -495,11 +546,13 @@ impl crate::Launcher {
     }
 
     /// Recomputes the feature mode from the root query.
-    pub(crate) fn update_feature_mode(&mut self) {
+    pub(crate) fn update_feature_mode(&mut self, cx: &mut Context<Self>) {
         let (kind, rest) = match feature_prefix(self.engine.query()) {
             Some(value) => value,
             None => {
-                self.local.mode = None;
+                if self.local.mode.take().is_some() {
+                    self.set_input_placeholder("Search apps and commands…", cx);
+                }
                 return;
             }
         };
@@ -509,6 +562,7 @@ impl crate::Launcher {
             self.ensure_local_services();
             self.rebuild_feature_providers();
             self.local.mode = Some(self.open_feature_mode(kind));
+            self.set_input_placeholder(feature_placeholder(kind), cx);
         }
         if let Some(mode) = self.local.mode.as_mut() {
             mode.set_query(&rest);
@@ -516,6 +570,11 @@ impl crate::Launcher {
         if kind == FeatureKind::Clipboard {
             self.refresh_clipboard_rows(&rest);
         }
+    }
+
+    fn set_input_placeholder(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_placeholder(text, cx));
     }
 
     fn open_feature_mode(&mut self, kind: FeatureKind) -> FeatureMode {
@@ -529,6 +588,7 @@ impl crate::Launcher {
                     .map(|matches| clipboard_rows(&matches))
                     .unwrap_or_default();
                 let mut mode = ClipboardMode::open(rows);
+                mode.set_now(unix_now());
                 if let Some(service) = self.local.clipboard.as_ref() {
                     let state = service.state();
                     mode.set_session(state.locked, state.paused, state.private_mode);
@@ -566,15 +626,320 @@ impl crate::Launcher {
         let rows = clipboard_rows(&matches);
         let state = service.state();
         if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+            mode.set_now(unix_now());
             mode.set_rows(rows);
             mode.set_session(state.locked, state.paused, state.private_mode);
         }
+        self.load_clipboard_preview();
     }
 
     /// Navigates inside an active feature surface.
     pub(crate) fn feature_navigate(&mut self, delta: i32) {
         if let Some(mode) = self.local.mode.as_mut() {
             mode.select(delta);
+        }
+        if matches!(
+            self.local.mode.as_ref().map(FeatureMode::kind),
+            Some(FeatureKind::Clipboard)
+        ) {
+            self.load_clipboard_preview();
+        }
+    }
+
+    /// Selects a row from a pointer click.
+    pub(crate) fn select_feature_row(&mut self, index: usize) {
+        if let Some(mode) = self.local.mode.as_mut() {
+            mode.select_index(index);
+        }
+        if matches!(
+            self.local.mode.as_ref().map(FeatureMode::kind),
+            Some(FeatureKind::Clipboard)
+        ) {
+            self.load_clipboard_preview();
+        }
+    }
+
+    /// Current clipboard type filter, if the clipboard mode is active.
+    pub(crate) fn clipboard_type_filter(&self) -> Option<ClipboardTypeFilter> {
+        match self.local.mode.as_ref() {
+            Some(FeatureMode::Clipboard(mode)) => Some(mode.type_filter()),
+            _ => None,
+        }
+    }
+
+    /// Sets the clipboard type filter and refreshes the selected preview.
+    pub(crate) fn set_clipboard_type_filter(&mut self, filter: ClipboardTypeFilter) {
+        if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+            mode.set_type_filter(filter);
+        }
+        self.local.clipboard_type_open = false;
+        self.load_clipboard_preview();
+    }
+
+    /// Cycles All → Text → Link → Image for a keyboard fallback.
+    pub(crate) fn cycle_clipboard_type_filter(&mut self) {
+        if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+            mode.cycle_type_filter();
+        }
+        self.load_clipboard_preview();
+    }
+
+    /// Whether the type dropdown is open.
+    pub(crate) fn clipboard_type_open(&self) -> bool {
+        self.local.clipboard_type_open
+    }
+
+    /// Toggles the type dropdown.
+    pub(crate) fn toggle_clipboard_type_menu(&mut self) {
+        self.local.clipboard_type_open = !self.local.clipboard_type_open;
+        self.local.clipboard_menu = None;
+    }
+
+    /// Loads the full selected-item preview from the sealed store.
+    pub(crate) fn load_clipboard_preview(&mut self) {
+        let row = match self.local.mode.as_ref() {
+            Some(FeatureMode::Clipboard(mode)) => mode.selected().cloned(),
+            _ => None,
+        };
+        let Some(row) = row else {
+            if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+                mode.set_preview(None);
+            }
+            return;
+        };
+        let Some(service) = self.local.clipboard.as_mut() else {
+            return;
+        };
+        let mut text;
+        let mut url = row.url.clone();
+        let mut characters = row.characters;
+        match service.store_mut().decrypt_item(row.id) {
+            Ok(decrypted) => match &decrypted.content {
+                ClipboardContent::Text(value) => {
+                    text = value.clone();
+                    if row.kind == ClipboardKind::Link {
+                        url = text.lines().next().map(|line| line.trim().to_owned());
+                    }
+                    characters = characters.or_else(|| Some(text.chars().count()));
+                }
+                ClipboardContent::FileList(paths) => {
+                    text = paths.join("\n");
+                    characters = characters.or_else(|| Some(text.chars().count()));
+                }
+            },
+            Err(error) => {
+                if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+                    mode.set_status(ClipboardStatus::Message(format!(
+                        "Preview unavailable: {error}"
+                    )));
+                }
+                return;
+            }
+        }
+        let total_chars = characters.unwrap_or_else(|| text.chars().count());
+        let truncated = text.chars().count() > MAX_CLIPBOARD_PREVIEW_CHARS;
+        if truncated {
+            text = text.chars().take(MAX_CLIPBOARD_PREVIEW_CHARS).collect();
+        }
+        let words = text.split_whitespace().count();
+        let preview = ClipboardPreview {
+            kind: row.kind,
+            text,
+            characters: total_chars,
+            words,
+            dimensions: row.dimensions,
+            url,
+            truncated,
+            source: row.source.clone(),
+            captured_at: row.captured_at,
+            pinned: row.pinned,
+        };
+        if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+            mode.set_preview(Some(preview));
+        }
+    }
+
+    /// Whether the clipboard action menu is open.
+    pub(crate) fn clipboard_menu_open(&self) -> bool {
+        self.local.clipboard_menu.is_some()
+    }
+
+    /// Closes the type dropdown and action menu. Returns whether anything was
+    /// open.
+    pub(crate) fn close_clipboard_overlays(&mut self) -> bool {
+        let was_open = self.local.clipboard_menu.is_some() || self.local.clipboard_type_open;
+        self.local.clipboard_menu = None;
+        self.local.clipboard_type_open = false;
+        was_open
+    }
+
+    /// Toggles the clipboard action menu.
+    pub(crate) fn toggle_clipboard_menu(&mut self) {
+        self.local.clipboard_type_open = false;
+        self.local.clipboard_menu = if self.local.clipboard_menu.is_some() {
+            None
+        } else {
+            Some(0)
+        };
+    }
+
+    /// Current action-menu entries and labels.
+    pub(crate) fn clipboard_menu_items(&self) -> Vec<(ClipboardMenuAction, &'static str)> {
+        let (pinned, filter) = match self.local.mode.as_ref() {
+            Some(FeatureMode::Clipboard(mode)) => (
+                mode.selected().is_some_and(|row| row.pinned),
+                mode.type_filter(),
+            ),
+            _ => (false, ClipboardTypeFilter::All),
+        };
+        let (paused, private) = self
+            .local
+            .clipboard
+            .as_ref()
+            .map(|service| {
+                let state = service.state();
+                (state.paused, state.private_mode)
+            })
+            .unwrap_or((false, false));
+        vec![
+            (ClipboardMenuAction::Paste, "Paste"),
+            (ClipboardMenuAction::Copy, "Copy"),
+            (
+                ClipboardMenuAction::Pin,
+                if pinned { "Unpin" } else { "Pin" },
+            ),
+            (ClipboardMenuAction::Delete, "Delete"),
+            (ClipboardMenuAction::Clear, "Clear history"),
+            (
+                ClipboardMenuAction::Pause,
+                if paused {
+                    "Resume capture"
+                } else {
+                    "Pause capture"
+                },
+            ),
+            (
+                ClipboardMenuAction::Private,
+                if private {
+                    "Private mode: on"
+                } else {
+                    "Private mode: off"
+                },
+            ),
+            (ClipboardMenuAction::CycleType, filter_match_label(filter)),
+            (ClipboardMenuAction::Refresh, "Refresh"),
+        ]
+    }
+
+    /// Moves the action-menu selection.
+    pub(crate) fn clipboard_menu_navigate(&mut self, delta: i32) {
+        let len = self.clipboard_menu_items().len();
+        let Some(selected) = self.local.clipboard_menu.as_mut() else {
+            return;
+        };
+        if len == 0 {
+            return;
+        }
+        let next = (*selected as i64 + i64::from(delta)).clamp(0, (len - 1) as i64);
+        *selected = next as usize;
+    }
+
+    /// Executes the highlighted action-menu entry.
+    pub(crate) fn execute_clipboard_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selected) = self.local.clipboard_menu else {
+            return;
+        };
+        let Some((action, _)) = self.clipboard_menu_items().get(selected).copied() else {
+            return;
+        };
+        self.local.clipboard_menu = None;
+        self.execute_clipboard_action(action, window, cx);
+    }
+
+    fn execute_clipboard_action(
+        &mut self,
+        action: ClipboardMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ClipboardMenuAction::Paste => {
+                self.feature_activate(window, cx);
+            }
+            ClipboardMenuAction::Copy => {
+                self.feature_copy(cx);
+            }
+            ClipboardMenuAction::Pin => {
+                let action = match self.local.mode.as_mut() {
+                    Some(FeatureMode::Clipboard(mode)) => mode.toggle_pin(),
+                    _ => None,
+                };
+                if let Some(ClipboardAction::Pin { id, pinned }) = action {
+                    if let Some(service) = self.local.clipboard.as_mut() {
+                        let _ = service.pin(id, pinned);
+                    }
+                    self.refresh_clipboard_rows("");
+                    self.rebuild_feature_providers();
+                }
+                cx.notify();
+            }
+            ClipboardMenuAction::Delete => {
+                let action = match self.local.mode.as_mut() {
+                    Some(FeatureMode::Clipboard(mode)) => mode.delete_selected(),
+                    _ => None,
+                };
+                if let Some(ClipboardAction::Delete { id }) = action {
+                    self.delete_clipboard_item(id);
+                    self.refresh_clipboard_rows("");
+                    self.rebuild_feature_providers();
+                }
+                cx.notify();
+            }
+            ClipboardMenuAction::Clear => {
+                if let Some(service) = self.local.clipboard.as_mut() {
+                    let _ = service.clear();
+                }
+                self.refresh_clipboard_rows("");
+                self.rebuild_feature_providers();
+                cx.notify();
+            }
+            ClipboardMenuAction::Pause => {
+                let paused = self
+                    .local
+                    .clipboard
+                    .as_ref()
+                    .is_some_and(|service| service.state().paused);
+                if let Some(service) = self.local.clipboard.as_mut() {
+                    service.set_paused(!paused);
+                }
+                self.persist_clipboard_flag(SettingKey::ClipboardPaused, !paused);
+                self.refresh_clipboard_rows("");
+                self.rebuild_feature_providers();
+                cx.notify();
+            }
+            ClipboardMenuAction::Private => {
+                let private = self
+                    .local
+                    .clipboard
+                    .as_ref()
+                    .is_some_and(|service| service.state().private_mode);
+                if let Some(service) = self.local.clipboard.as_mut() {
+                    service.set_private_mode(!private);
+                }
+                self.persist_clipboard_flag(SettingKey::ClipboardPrivate, !private);
+                self.refresh_clipboard_rows("");
+                self.rebuild_feature_providers();
+                cx.notify();
+            }
+            ClipboardMenuAction::CycleType => {
+                self.cycle_clipboard_type_filter();
+                cx.notify();
+            }
+            ClipboardMenuAction::Refresh => {
+                self.refresh_clipboard_rows("");
+                self.rebuild_feature_providers();
+                cx.notify();
+            }
         }
     }
 
@@ -1468,6 +1833,24 @@ impl crate::Launcher {
     }
 }
 
+fn feature_placeholder(kind: FeatureKind) -> &'static str {
+    match kind {
+        FeatureKind::Clipboard => "Type to filter entries…",
+        FeatureKind::Snippets => "Filter snippets…",
+        FeatureKind::Scripts => "Filter scripts…",
+        FeatureKind::Windows => "Filter windows…",
+    }
+}
+
+fn filter_match_label(filter: ClipboardTypeFilter) -> &'static str {
+    match filter {
+        ClipboardTypeFilter::All => "Filter: All Types",
+        ClipboardTypeFilter::Text => "Filter: Text",
+        ClipboardTypeFilter::Link => "Filter: Link",
+        ClipboardTypeFilter::Image => "Filter: Image",
+    }
+}
+
 fn clipboard_flag(driver: &ansa_alpha::DailyDriver, key: SettingKey) -> bool {
     matches!(
         driver.get_setting(key),
@@ -1521,9 +1904,14 @@ mod tests {
         let row = ClipboardRow {
             id: 1,
             preview: "alpha".into(),
+            label: "alpha".into(),
+            kind: ClipboardKind::Text,
             source: Some("Code".into()),
             format: "text".into(),
             summary: "5 characters".into(),
+            characters: Some(5),
+            dimensions: None,
+            url: None,
             pinned: true,
             captured_at: 1,
         };

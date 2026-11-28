@@ -31,6 +31,7 @@ use visual::{Icon, Palette, icon, keys};
 
 #[cfg(any(not(windows), test))]
 mod catalog_dispatch;
+mod clipboard_surface;
 mod compat;
 mod daily;
 mod dispatch;
