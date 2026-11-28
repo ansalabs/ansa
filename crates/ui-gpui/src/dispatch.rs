@@ -123,6 +123,7 @@ impl Launcher {
             Ok(()) => {
                 self.status = format!("Open requested: {}", command.title);
                 self.engine.record_use(&command.id);
+                self.resync_search();
                 self.dismiss(false, window, cx);
             }
             Err(error) => self.status = format!("Could not open: {error}"),
@@ -179,6 +180,7 @@ impl Launcher {
         }
         if outcome.is_success() {
             self.engine.record_use(&id);
+            self.resync_search();
             self.dismiss(false, window, cx);
         }
         compat::focus(window, &self.input.focus_handle(cx), cx);

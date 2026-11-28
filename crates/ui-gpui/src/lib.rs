@@ -58,6 +58,8 @@ actions!(
         Previous,
         PageDown,
         PageUp,
+        First,
+        Last,
         Execute,
         Actions,
         Escape,

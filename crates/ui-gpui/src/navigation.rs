@@ -63,6 +63,75 @@ impl Launcher {
         cx.notify();
     }
 
+    /// Moves selection to the first row, mirroring [`Launcher::navigate`]'s
+    /// surface guards.
+    pub(crate) fn navigate_first(&mut self, cx: &mut Context<Self>) {
+        self.navigate_edge(true, cx);
+    }
+
+    /// Moves selection to the last row, mirroring [`Launcher::navigate`]'s
+    /// surface guards.
+    pub(crate) fn navigate_last(&mut self, cx: &mut Context<Self>) {
+        self.navigate_edge(false, cx);
+    }
+
+    fn navigate_edge(&mut self, first: bool, cx: &mut Context<Self>) {
+        if self.is_composing(cx) {
+            return;
+        }
+        if let Some(panel) = &mut self.panel {
+            let len = panel.visible_entries().len();
+            if len > 0 {
+                panel.select_index(if first { 0 } else { len - 1 });
+            }
+            cx.notify();
+            return;
+        }
+        if self.setup.is_some() {
+            return;
+        }
+        if self.emoji_query.is_some() {
+            let len = self.emoji_results.len();
+            if len > 0 {
+                self.emoji_selected = if first { 0 } else { len - 1 };
+                self.emoji_scroll
+                    .scroll_to_item(self.emoji_selected, ScrollStrategy::Center);
+                #[cfg(feature = "upstream-candidate")]
+                {
+                    self.selection_announcement =
+                        self.emoji_results.get(self.emoji_selected).map(|hit| {
+                            format!(
+                                "{}, emoji {} of {}",
+                                hit.accessible_name,
+                                self.emoji_selected + 1,
+                                len
+                            )
+                        });
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if self.detail.is_some()
+            || matches!(route_query(self.engine.query()), QueryRoute::Calculator(_))
+        {
+            return;
+        }
+        if !self.engine.results().is_empty() {
+            let index = if first {
+                0
+            } else {
+                self.engine.results().len() - 1
+            };
+            self.engine.select_index(index);
+            self.scroll
+                .scroll_to_item(self.results_slot(index), ScrollStrategy::Center);
+        }
+        #[cfg(feature = "upstream-candidate")]
+        self.announce_selection();
+        cx.notify();
+    }
+
     /// Publish a result title, 1-based position and set size for the polite
     /// live region. Focus deliberately stays in the query field.
     #[cfg(feature = "upstream-candidate")]
@@ -198,6 +267,7 @@ impl Launcher {
                     let id = command.id.clone();
                     let pinned = !self.engine.signals().is_favorite(&id);
                     self.engine.set_favorite(&id, pinned);
+                    self.resync_search();
                     self.status = if pinned {
                         "Pinned for this session"
                     } else {

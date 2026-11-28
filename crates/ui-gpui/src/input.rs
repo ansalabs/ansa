@@ -25,7 +25,8 @@ impl Launcher {
         if self.panel.is_some() {
             self.close_actions(window, cx);
         }
-        self.engine.set_query(query);
+        let token = self.engine.set_query(query);
+        self.refresh_provider_results(token);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.emoji_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.detail = None;
@@ -34,6 +35,31 @@ impl Launcher {
         {
             self.selection_announcement = None;
         }
+    }
+
+    /// Ranks the current query through registered providers and applies the
+    /// batch for `token`.
+    ///
+    /// The token must be the one returned by the mutation that invalidated the
+    /// previous results, so a stale batch can never overwrite newer state.
+    pub(crate) fn refresh_provider_results(&mut self, token: ansa_core::QueryToken) {
+        let limit = self.engine.catalog().len();
+        let results = self
+            .registry
+            .search_with(self.engine.query(), self.engine.signals(), limit);
+        self.engine.apply_batch(
+            token,
+            results.into_iter().map(|result| result.command).collect(),
+        );
+    }
+
+    /// Re-ranks through the provider registry after a ranking-signal change.
+    ///
+    /// Callers that mutate favorites or usage must resync before the next
+    /// render, otherwise the engine falls back to its local ranker.
+    pub(crate) fn resync_search(&mut self) {
+        let token = self.engine.query_token();
+        self.refresh_provider_results(token);
     }
 
     pub(crate) fn is_composing(&self, cx: &App) -> bool {

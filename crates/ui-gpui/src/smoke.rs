@@ -147,7 +147,7 @@ fn step(
         15 => {
             assert!(view.read(cx).panel.is_some());
             view.update(cx, |this, cx| {
-                this.engine.replace_catalog(vec![]);
+                this.replace_catalog(vec![]);
                 cx.notify();
             });
         }
@@ -342,7 +342,7 @@ fn step(
                 "Start Setup must be available without opening storage"
             );
             view.update(cx, |this, cx| {
-                this.engine.replace_catalog(daily::builtin_commands());
+                this.replace_catalog(daily::builtin_commands());
                 let index = this
                     .engine
                     .catalog()
@@ -428,8 +428,154 @@ fn step(
             let this = view.read(cx);
             assert!(this.setup.is_none());
             assert!(this.input.focus_handle(cx).is_focused(window));
+        }
+        40 => {
+            // Keyboard journey starts at the empty-query browse list. The
+            // fixture catalog was restored by the setup stages.
+            let this = view.read(cx);
+            assert_eq!(this.engine.query(), "");
+            assert!(
+                this.engine.results().len() >= 2,
+                "the keyboard journey needs at least two results"
+            );
+            key("alt-end", window, cx);
+            let this = view.read(cx);
+            let last = this.engine.results().len() - 1;
+            assert_eq!(
+                this.engine.selected_index(),
+                Some(last),
+                "Alt+End must select the last result"
+            );
+            assert!(
+                this.input.focus_handle(cx).is_focused(window),
+                "First/Last navigation must not move focus out of the query field"
+            );
+        }
+        41 => {
+            key("alt-home", window, cx);
+            let this = view.read(cx);
+            assert_eq!(
+                this.engine.selected_index(),
+                Some(0),
+                "Alt+Home must select the first result"
+            );
+        }
+        42 => {
+            key("ctrl-n", window, cx);
+            assert_eq!(
+                view.read(cx).engine.selected_index(),
+                Some(1),
+                "Ctrl+N must move down one result"
+            );
+            key("ctrl-p", window, cx);
+            assert_eq!(
+                view.read(cx).engine.selected_index(),
+                Some(0),
+                "Ctrl+P must move up one result"
+            );
+        }
+        43 => {
+            key("ctrl-k", window, cx);
+            let this = view.read(cx);
+            let panel = this
+                .panel
+                .as_ref()
+                .expect("Ctrl+K must open the action panel from the keyboard");
+            assert!(this.action_input.focus_handle(cx).is_focused(window));
+            assert!(panel.visible_entries().len() >= 2);
+            let last = panel.visible_entries().len() - 1;
+            key("alt-end", window, cx);
+            let panel = view.read(cx).panel.as_ref().expect("panel stays open");
+            assert_eq!(
+                panel.selected_index(),
+                Some(last),
+                "Alt+End must select the last visible action"
+            );
+        }
+        44 => {
+            key("alt-home", window, cx);
+            let panel = view.read(cx).panel.as_ref().expect("panel stays open");
+            assert_eq!(
+                panel.selected_index(),
+                Some(0),
+                "Alt+Home must select the first visible action"
+            );
+            key("escape", window, cx);
+            let this = view.read(cx);
+            assert!(this.panel.is_none(), "Escape must close the panel");
+            assert!(
+                this.input.focus_handle(cx).is_focused(window),
+                "closing actions must return focus to the query field"
+            );
+        }
+        45 => {
+            let input = view.read(cx).input.clone();
+            replace(&input, "integration", window, cx);
+        }
+        46 => {
+            let this = view.read(cx);
+            assert_eq!(this.engine.query(), "integration");
+            let results = this.engine.results();
+            assert!(
+                !results.is_empty(),
+                "provider search must return the Settings builtin"
+            );
+            assert_eq!(
+                results[0].id.as_str(),
+                "ansa:settings",
+                "the first provider result for 'integration' must be the Settings builtin"
+            );
+            assert_eq!(
+                this.engine.selected_index(),
+                Some(0),
+                "a provider batch must preserve a stable first selection"
+            );
+            assert_eq!(
+                this.engine.selected().map(|command| command.id.as_str()),
+                Some("ansa:settings")
+            );
+            // The engine must hold exactly the registry's provider path, not a
+            // locally re-ranked list.
+            let provider: Vec<String> = this
+                .registry
+                .search_with(
+                    this.engine.query(),
+                    this.engine.signals(),
+                    this.engine.catalog().len(),
+                )
+                .into_iter()
+                .map(|result| result.command.id.as_str().to_owned())
+                .collect();
+            let engine: Vec<String> = results
+                .iter()
+                .map(|command| command.id.as_str().to_owned())
+                .collect();
+            assert_eq!(
+                provider, engine,
+                "typed results must come from the provider registry"
+            );
+            assert!(
+                this.input.focus_handle(cx).is_focused(window),
+                "search results must keep focus in the query field"
+            );
+            // Escape at the root either hides the launcher or tells the truth
+            // about the missing global summon route. No real hotkey
+            // registration is required for this assertion.
+            key("escape", window, cx);
+            let this = view.read(cx);
+            #[cfg(any(windows, target_os = "macos"))]
+            let hidden = !this.visible && this.engine.is_hidden();
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let hidden = false;
+            assert!(
+                hidden
+                    || this.status.contains("Global summon unavailable")
+                    || this.status.contains("cannot safely hide"),
+                "Escape at the root must hide the launcher or report a truthful dismissal limit: {}",
+                this.status
+            );
             println!(
-                "Ansa interaction smoke: 40 synthetic widget/action stages passed, including glass, light/dark theme toggling, bounded emoji navigation and keyboard-only setup traversal. No clipboard writes or external app launches."
+                "Ansa interaction smoke: 47 synthetic widget/action stages passed, including the no-mouse search/act/dismiss journey, first/last and Ctrl+N/P navigation, action-panel edges, provider-backed results, glass, light/dark theme toggling, bounded emoji navigation and keyboard-only setup traversal. Native global-hotkey summon is not simulated. No clipboard writes or external app launches."
             );
             cx.quit();
             return;

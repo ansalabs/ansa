@@ -12,6 +12,9 @@ pub(crate) struct Launcher {
     pub(crate) panel: Option<ActionPanel>,
     pub(crate) actions_focus: FocusHandle,
     pub(crate) engine: Engine,
+    /// Command providers used by the launcher's search path. The catalog
+    /// provider is kept in lock-step with [`Launcher::engine`].
+    pub(crate) registry: ansa_alpha::FeatureRegistry,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) status: String,
     #[cfg(feature = "upstream-candidate")]
@@ -130,10 +133,17 @@ impl Launcher {
         });
         compat::focus(window, &input.focus_handle(cx), cx);
         let commands = daily::builtin_commands();
+        let engine = Engine::new(commands);
+        // Index exactly the engine's de-duplicated catalog so the provider and
+        // engine can never disagree about identity or length.
+        let mut registry = ansa_alpha::build_registry();
+        registry.register_provider(ansa_alpha::CatalogSearchProvider::new(
+            engine.catalog().to_vec(),
+        ));
         let status = if a11y_fixture {
             format!(
                 "{} built-in commands · accessibility fixture",
-                commands.len()
+                engine.catalog().len()
             )
         } else {
             "Discovering applications…".into()
@@ -179,7 +189,8 @@ impl Launcher {
             action_input,
             panel: None,
             actions_focus: cx.focus_handle(),
-            engine: Engine::new(commands),
+            engine,
+            registry,
             status,
             #[cfg(feature = "upstream-candidate")]
             selection_announcement: None,
@@ -236,6 +247,20 @@ impl Launcher {
             _action_subscription: action_subscription,
             _rejection_subscriptions: rejection_subscriptions,
         }
+    }
+
+    /// Replaces the catalog in both the provider registry and the engine.
+    ///
+    /// The two snapshots must move together: ranking comes from the registry,
+    /// while selection, execution and the displayed catalog come from the
+    /// engine.
+    pub(crate) fn replace_catalog(&mut self, commands: Vec<Command>) {
+        self.engine.replace_catalog(commands);
+        // Rebuild from the engine's de-duplicated snapshot, not the raw input,
+        // so provider and engine always index the same commands.
+        let snapshot = self.engine.catalog().to_vec();
+        self.registry
+            .register_provider(ansa_alpha::CatalogSearchProvider::new(snapshot));
     }
 
     pub(crate) fn toggle_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -451,7 +476,7 @@ impl Launcher {
              Summon: {summon}\n\n\
              Appearance: {appearance}\n\n\
              Vault: {vault}\n\n\
-             Actions: Ctrl+K, type to filter, arrows to select, Enter to act. Pins and usage signals last only for this process. Tab reaches the footer control.\n\n\
+             Actions: Ctrl+K, type to filter, arrows to select, Enter to act. Alt+Home/End or Ctrl+Home/End jump to the first or last row; Ctrl+N and Ctrl+P move down and up. The whole journey — summon, search, act and dismiss — needs no mouse. Pins and usage signals last only for this process. Tab reaches the footer control.\n\n\
              Quicklinks: enabled static HTTP(S) links use the desktop's URL handler. Required-argument, local-path, unsupported-opener and unresolved-template entries are omitted and reported; raw templates are never launched. To import, close Ansa (it holds the exclusive storage lock), run `ansa quicklink import <file> --data-dir <data-dir>`, then start Ansa. Refresh re-reads in-process persisted state only. Desktop authoring, preview, file reveal, import and export are not implemented.\n\n\
              Emoji: type emoji followed by a query (for example, emoji smile), then use Up/Down and Enter. Paste manually; insertion and automatic paste are not implemented.\n\n\
              Calculator: start with = to request arithmetic, units or constants. Bounded length, mass, time and temperature units are supported. Currencies, dates and time zones are not. Enter copies the result.\n\n\
@@ -781,7 +806,7 @@ impl Launcher {
                         let warning = load.warning.clone();
                         this.catalog_skipped = load.skipped;
                         this.catalog_warning = warning.clone();
-                        this.engine.replace_catalog(load.commands);
+                        this.replace_catalog(load.commands);
                         this.status = match (&open_error, &warning) {
                             (Some(error), warning) => {
                                 let mut status = format!(
@@ -1201,6 +1226,8 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.navigate(-1, cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.navigate(7, cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.navigate(-7, cx)))
+            .on_action(cx.listener(|this, _: &First, _, cx| this.navigate_first(cx)))
+            .on_action(cx.listener(|this, _: &Last, _, cx| this.navigate_last(cx)))
             .on_action(cx.listener(|this, _: &Execute, window, cx| this.execute(window, cx)))
             .on_action(cx.listener(|this, _: &CopyTarget, window, cx| {
                 if this.panel.is_some() { this.execute_panel(Some(ActionId::CopyTarget), window, cx); }
@@ -1738,6 +1765,12 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
             KeyBinding::new("up", Previous, Some("Launcher")),
             KeyBinding::new("pagedown", PageDown, Some("Launcher")),
             KeyBinding::new("pageup", PageUp, Some("Launcher")),
+            KeyBinding::new("alt-home", First, Some("Launcher")),
+            KeyBinding::new("alt-end", Last, Some("Launcher")),
+            KeyBinding::new("ctrl-home", First, Some("Launcher")),
+            KeyBinding::new("ctrl-end", Last, Some("Launcher")),
+            KeyBinding::new("ctrl-n", Next, Some("Launcher")),
+            KeyBinding::new("ctrl-p", Previous, Some("Launcher")),
             KeyBinding::new("enter", Execute, Some("Launcher")),
             KeyBinding::new("ctrl-k", Actions, Some("Launcher")),
             KeyBinding::new("ctrl-shift-g", ToggleGlass, Some("Launcher")),

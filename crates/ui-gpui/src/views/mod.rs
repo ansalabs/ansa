@@ -22,6 +22,7 @@ pub(crate) mod agents;
 pub(crate) mod clipboard;
 pub(crate) mod files;
 pub(crate) mod mcp;
+pub(crate) mod results;
 pub(crate) mod scripts;
 pub(crate) mod snippets;
 pub(crate) mod windows;
