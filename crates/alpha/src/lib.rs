@@ -34,6 +34,8 @@ mod feature_provider;
 mod feature_registry;
 mod harness;
 mod records;
+mod script_provider;
+mod scripts;
 mod snippet_provider;
 mod snippets;
 
@@ -60,6 +62,11 @@ pub use records::{
     AGENT_CONVERSATION_RECORD_KIND, FeatureRecordKind, MCP_SERVER_RECORD_KIND, SCRIPT_RECORD_KIND,
     SNIPPET_RECORD_KIND,
 };
+pub use script_provider::{
+    SCRIPT_MANAGE_COMMAND_ID, SCRIPT_PROVIDER_NAME, SCRIPT_PROVIDER_PRIORITY, script_commands,
+    script_provider,
+};
+pub use scripts::ScriptService;
 pub use snippet_provider::{
     SNIPPET_MANAGE_COMMAND_ID, SNIPPET_PROVIDER_NAME, SNIPPET_PROVIDER_PRIORITY, snippet_commands,
     snippet_provider,

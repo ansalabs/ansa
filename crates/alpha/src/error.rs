@@ -23,6 +23,8 @@ pub enum AlphaError {
     Record { id: String, reason: String },
     /// A snippet library operation failed.
     Snippet(String),
+    /// A script library operation failed.
+    Script(String),
     /// The vault could not be opened or a sealed value could not be read.
     Vault(String),
 }
@@ -43,6 +45,7 @@ impl fmt::Display for AlphaError {
                 write!(formatter, "record {id} is unusable: {reason}")
             }
             Self::Snippet(message) => write!(formatter, "snippet operation failed: {message}"),
+            Self::Script(message) => write!(formatter, "script operation failed: {message}"),
             Self::Vault(message) => write!(formatter, "vault operation failed: {message}"),
         }
     }
