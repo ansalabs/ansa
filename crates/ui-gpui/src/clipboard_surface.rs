@@ -7,11 +7,14 @@
 use crate::feature_mode::{FeatureMode, MAX_CLIPBOARD_PREVIEW_CHARS};
 use crate::launcher_view::empty_state;
 use crate::views::clipboard::{
-    ClipboardKind, ClipboardPreview, ClipboardRow, ClipboardTypeFilter, day_label,
+    ClipboardKind, ClipboardPreview, ClipboardRow, ClipboardTypeFilter, LinkPreviewStatus,
+    day_label,
 };
 use crate::visual::tile;
 use crate::*;
-use gpui::{AnyElement, Div, deferred};
+use gpui::{
+    AnyElement, Div, Image as GpuiImage, ImageFormat as GpuiImageFormat, ObjectFit, deferred, img,
+};
 
 fn type_icon(kind: ClipboardKind) -> Icon {
     match kind {
@@ -141,7 +144,7 @@ pub(crate) fn header_dropdown(
                         el.child(icon(Icon::Right, 12., theme.accent))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_clipboard_type_filter(candidate);
+                        this.set_clipboard_type_filter(candidate, cx);
                         cx.notify();
                     }))
             }),
@@ -229,7 +232,7 @@ pub(crate) fn body(launcher: &Launcher, palette: Palette, cx: &mut Context<Launc
                             el.child(icon(Icon::Pin, 12., palette.subtle))
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_feature_row(index);
+                            this.select_feature_row(index, cx);
                             crate::compat::focus(window, &this.input.focus_handle(cx), cx);
                             cx.notify();
                         }))
@@ -324,84 +327,129 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .split_once(&domain)
                 .map(|(_, rest)| rest.to_owned())
                 .unwrap_or_default();
+            let link = preview.link.as_ref();
+            let title = link
+                .and_then(|link| link.title.clone())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| domain.clone());
+            let description = link.and_then(|link| link.description.clone());
+            let site_name = link.and_then(|link| link.site_name.clone());
+            let banner = link.and_then(|link| link.image.as_ref()).map(|image| {
+                img(std::sync::Arc::new(GpuiImage::from_bytes(
+                    GpuiImageFormat::Png,
+                    image.png.clone(),
+                )))
+                .w_full()
+                .h(px(104.))
+                .object_fit(ObjectFit::Cover)
+            });
+            let has_banner = banner.is_some();
+            let badge = link
+                .and_then(|link| link.favicon.as_ref())
+                .map(|image| {
+                    img(std::sync::Arc::new(GpuiImage::from_bytes(
+                        GpuiImageFormat::Png,
+                        image.png.clone(),
+                    )))
+                    .size(px(40.))
+                    .rounded(px(8.))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+                })
+                .unwrap_or_else(|| tile(Icon::Link, 40., palette).into_any_element());
+            let status = match link.map(|link| &link.status) {
+                Some(LinkPreviewStatus::Loading) => Some("Loading preview…".to_owned()),
+                Some(LinkPreviewStatus::Failed(reason)) => {
+                    Some(format!("Preview unavailable: {reason}"))
+                }
+                _ => None,
+            };
             div()
-                    .id("clipboard-link-preview")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(500.))
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.surface)
-                            .overflow_hidden()
-                            .child(
+                .id("clipboard-link-preview")
+                .size_full()
+                .overflow_y_scroll()
+                .p_5()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(500.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface)
+                        .overflow_hidden()
+                        .when_some(banner, |el, banner| el.child(banner))
+                        .when(!has_banner, |el| {
+                            el.child(
                                 div()
                                     .w_full()
                                     .h(px(72.))
                                     .bg(gpui::linear_gradient(
                                         135.,
-                                        gpui::linear_color_stop(
-                                            theme.accent.opacity(0.35),
-                                            0.,
-                                        ),
-                                        gpui::linear_color_stop(
-                                            theme.surface_raised,
-                                            1.,
-                                        ),
+                                        gpui::linear_color_stop(theme.accent.opacity(0.35), 0.),
+                                        gpui::linear_color_stop(theme.surface_raised, 1.),
                                     ))
                                     .flex()
                                     .items_end()
                                     .px_4()
                                     .pb_3()
-                                    .child(tile(Icon::Link, 40., palette)),
+                                    .child(badge),
                             )
-                            .child(
-                                div()
-                                    .p_4()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().text_size(px(22.)).child(domain))
-                                    .child(
+                        })
+                        .child(
+                            div()
+                                .p_3()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .when_some(site_name, |el, name| {
+                                    el.child(
+                                        div().text_xs().text_color(theme.muted_text).child(name),
+                                    )
+                                })
+                                .child(div().text_size(px(20.)).truncate().child(title))
+                                .when_some(description, |el, description| {
+                                    el.child(
                                         div()
                                             .text_sm()
                                             .text_color(theme.muted_text)
-                                            .line_height(px(20.))
-                                            .child(if path.is_empty() {
-                                                "/".to_owned()
-                                            } else {
-                                                path
-                                            }),
+                                            .line_height(px(18.))
+                                            .max_h(px(36.))
+                                            .overflow_hidden()
+                                            .child(description),
                                     )
-                                    .child(
+                                })
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_xs()
+                                        .text_color(theme.muted_text)
+                                        .truncate()
+                                        .child(if path.is_empty() {
+                                            url.clone()
+                                        } else {
+                                            format!("{domain}{path}")
+                                        }),
+                                )
+                                .when_some(status, |el, status| {
+                                    el.child(
                                         div()
                                             .mt_1()
-                                            .text_xs()
-                                            .text_color(theme.muted_text)
-                                            .truncate()
-                                            .child(url.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt_2()
                                             .flex()
                                             .items_center()
                                             .gap_2()
                                             .text_xs()
                                             .text_color(theme.muted_text)
                                             .child(icon(Icon::Info, 12., palette.subtle))
-                                            .child("Offline preview — favicon and page metadata are not fetched"),
-                                    ),
-                            ),
-                    )
-                    .into_any_element()
+                                            .child(status),
+                                    )
+                                }),
+                        ),
+                )
+                .into_any_element()
         }
         ClipboardKind::Image => div()
             .size_full()
@@ -464,7 +512,7 @@ fn information(preview: Option<&ClipboardPreview>, palette: Palette, now: u64) -
         .flex_none()
         .flex()
         .flex_col()
-        .max_h(px(250.))
+        .max_h(px(180.))
         .overflow_y_scroll()
         .border_t_1()
         .border_color(theme.border)

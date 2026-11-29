@@ -105,6 +105,75 @@ impl ClipboardTypeFilter {
     }
 }
 
+/// State of the network-backed link preview.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum LinkPreviewStatus {
+    /// A bounded fetch is running.
+    Loading,
+    /// Metadata and optional images were fetched.
+    Ready,
+    /// The fetch failed; the string is display-safe.
+    Failed(String),
+}
+
+impl fmt::Debug for LinkPreviewStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Loading => formatter.write_str("Loading"),
+            Self::Ready => formatter.write_str("Ready"),
+            Self::Failed(reason) => formatter.debug_tuple("Failed").field(reason).finish(),
+        }
+    }
+}
+
+/// Fetched link metadata plus bounded PNG preview images.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LinkPreview {
+    pub(crate) title: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) site_name: Option<String>,
+    pub(crate) image: Option<crate::link_preview::PreviewImage>,
+    pub(crate) favicon: Option<crate::link_preview::PreviewImage>,
+    pub(crate) status: LinkPreviewStatus,
+}
+
+impl fmt::Debug for LinkPreview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LinkPreview")
+            .field("title", &self.title)
+            .field(
+                "description_chars",
+                &self.description.as_ref().map(String::len),
+            )
+            .field("site_name", &self.site_name)
+            .field("has_image", &self.image.is_some())
+            .field("has_favicon", &self.favicon.is_some())
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
+impl LinkPreview {
+    pub(crate) fn loading() -> Self {
+        Self {
+            title: None,
+            description: None,
+            site_name: None,
+            image: None,
+            favicon: None,
+            status: LinkPreviewStatus::Loading,
+        }
+    }
+
+    pub(crate) fn failed(reason: impl Into<String>) -> Self {
+        Self {
+            status: LinkPreviewStatus::Failed(reason.into()),
+            ..Self::loading()
+        }
+    }
+}
+
 /// Full selected-item projection, loaded only when the selection changes.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ClipboardPreview {
@@ -128,6 +197,8 @@ pub(crate) struct ClipboardPreview {
     pub(crate) captured_at: u64,
     /// Whether the item is pinned.
     pub(crate) pinned: bool,
+    /// Network-backed preview for link rows.
+    pub(crate) link: Option<LinkPreview>,
 }
 
 impl fmt::Debug for ClipboardPreview {
@@ -142,6 +213,7 @@ impl fmt::Debug for ClipboardPreview {
             .field("truncated", &self.truncated)
             .field("source", &self.source)
             .field("captured_at", &self.captured_at)
+            .field("link", &self.link)
             .finish()
     }
 }

@@ -1,0 +1,397 @@
+//! Bounded, opt-in link metadata fetch.
+//!
+//! This is the only network path in the launcher. It runs on a dedicated
+//! worker thread, never on GPUI's render path, and is limited to public
+//! HTTP(S) hosts/ports, a short timeout, a bounded redirect count and a bounded
+//! body/image size. Private, loopback and link-local targets are refused to
+//! reduce SSRF exposure. DNS rebinding and a hostile origin are still residual
+//! risks; the caller must treat all metadata as untrusted display text.
+
+use std::io::Read;
+use std::time::Duration;
+
+use image::imageops::FilterType;
+use url::{Host, Url};
+use zed_reqwest::blocking::Client;
+
+/// Maximum HTML bytes read from a page.
+const MAX_HTML_BYTES: u64 = 512 * 1024;
+/// Maximum image bytes read from a favicon or OpenGraph image.
+const MAX_IMAGE_BYTES: u64 = 1024 * 1024;
+/// Maximum decoded image edge.
+const MAX_IMAGE_EDGE: u32 = 512;
+/// Metadata string bounds.
+const MAX_TITLE_CHARS: usize = 200;
+const MAX_DESCRIPTION_CHARS: usize = 400;
+const MAX_URL_CHARS: usize = 2048;
+
+/// A decoded, bounded PNG preview image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewImage {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Fetched metadata for one link.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkMetadata {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub site_name: Option<String>,
+    pub image: Option<PreviewImage>,
+    pub favicon: Option<PreviewImage>,
+    pub final_url: String,
+}
+
+fn client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(6))
+        .redirect(zed_reqwest::redirect::Policy::custom(|attempt| {
+            // Revalidate every hop so a public URL cannot redirect into a
+            // private/loopback target.
+            if attempt.previous().len() < 3 && validate_target(attempt.url().as_str()).is_ok() {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .user_agent("Ansa/0.1 link-preview (local)")
+        .build()
+        .map_err(|error| format!("preview client: {error}"))
+}
+
+fn validate_target(raw: &str) -> Result<Url, String> {
+    let url = Url::parse(raw).map_err(|_| "invalid URL".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("only HTTP(S) links are previewed".to_owned());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials in URLs are not previewed".to_owned());
+    }
+    if let Some(port) = url.port()
+        && port != 80
+        && port != 443
+    {
+        return Err("non-standard preview port refused".to_owned());
+    }
+    let blocked = match url.host() {
+        Some(Host::Domain(domain)) => {
+            let domain = domain.to_ascii_lowercase();
+            domain == "localhost"
+                || domain.ends_with(".localhost")
+                || domain.ends_with(".local")
+                || domain.ends_with(".internal")
+        }
+        Some(Host::Ipv4(address)) => {
+            address.is_private()
+                || address.is_loopback()
+                || address.is_link_local()
+                || address.is_unspecified()
+                || address.is_broadcast()
+        }
+        Some(Host::Ipv6(address)) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                || address.is_unique_local()
+                || address.is_unicast_link_local()
+        }
+        None => true,
+    };
+    if blocked {
+        return Err("local/private preview target refused".to_owned());
+    }
+    Ok(url)
+}
+
+fn decoded_entity(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('&') {
+        output.push_str(&rest[..index]);
+        rest = &rest[index..];
+        let Some(end) = rest.find(';').filter(|end| *end <= 10) else {
+            output.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let entity = &rest[1..end];
+        let replacement = match entity {
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" | "#39" => Some('\''),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "nbsp" => Some(' '),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        if let Some(value) = replacement {
+            output.push(value);
+            rest = &rest[end + 1..];
+        } else {
+            output.push('&');
+            rest = &rest[1..];
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn bounded(value: &str, limit: usize) -> Option<String> {
+    let mut value: String = decoded_entity(value).trim().chars().take(limit).collect();
+    if value.is_empty() {
+        return None;
+    }
+    if value.chars().count() == limit {
+        value.push('…');
+    }
+    Some(value)
+}
+
+/// Extract the attributes of one opening tag.
+fn tag_attributes(tag: &str) -> Vec<(String, String)> {
+    let mut attributes = Vec::new();
+    let mut rest = tag;
+    while let Some(equal) = rest.find('=') {
+        let name_end = equal;
+        let name_start = rest[..name_end]
+            .rfind(|character: char| character.is_whitespace() || character == '<')
+            .map_or(0, |index| index + 1);
+        let name = rest[name_start..name_end].trim().to_ascii_lowercase();
+        rest = &rest[equal + 1..];
+        rest = rest.trim_start();
+        let Some(quote) = rest
+            .chars()
+            .next()
+            .filter(|character| *character == '"' || *character == '\'')
+        else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let value = rest[..end].to_owned();
+            rest = &rest[end..];
+            if !name.is_empty() {
+                attributes.push((name, decoded_entity(&value)));
+            }
+            continue;
+        };
+        let value_start = quote.len_utf8();
+        let Some(end) = rest[value_start..].find(quote) else {
+            break;
+        };
+        let value = &rest[value_start..value_start + end];
+        rest = &rest[value_start + end + quote.len_utf8()..];
+        if !name.is_empty() {
+            attributes.push((name, decoded_entity(value)));
+        }
+    }
+    attributes
+}
+
+fn meta_content(html: &str, keys: &[&str]) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut offset = 0;
+    while let Some(index) = lower[offset..].find("<meta") {
+        let start = offset + index;
+        let Some(end) = html[start..].find('>') else {
+            break;
+        };
+        let tag = &html[start..start + end];
+        let attributes = tag_attributes(tag);
+        let key = attributes
+            .iter()
+            .find(|(name, _)| name == "property" || name == "name")
+            .map(|(_, value)| value.to_ascii_lowercase());
+        if let Some(key) = key
+            && keys.iter().any(|wanted| key == *wanted)
+            && let Some((_, content)) = attributes.iter().find(|(name, _)| name == "content")
+        {
+            return Some(content.clone());
+        }
+        offset = start + end + 1;
+    }
+    None
+}
+
+fn html_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let open = lower[start..].find('>')? + start + 1;
+    let end = lower[open..].find("</title>")? + open;
+    Some(html[open..end].to_owned())
+}
+
+fn link_icon_href(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut offset = 0;
+    let mut apple = None;
+    while let Some(index) = lower[offset..].find("<link") {
+        let start = offset + index;
+        let Some(end) = html[start..].find('>') else {
+            break;
+        };
+        let attributes = tag_attributes(&html[start..start + end]);
+        let rel = attributes
+            .iter()
+            .find(|(name, _)| name == "rel")
+            .map(|(_, value)| value.to_ascii_lowercase());
+        let href = attributes
+            .iter()
+            .find(|(name, _)| name == "href")
+            .map(|(_, value)| value.clone());
+        if let (Some(rel), Some(href)) = (rel, href) {
+            if rel.split_whitespace().any(|part| part == "icon") {
+                return Some(href);
+            }
+            if rel.contains("apple-touch-icon") {
+                apple = Some(href);
+            }
+        }
+        offset = start + end + 1;
+    }
+    apple
+}
+
+fn fetch_html(url: &Url) -> Result<String, String> {
+    let response = client()?
+        .get(url.as_str())
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml;q=0.9,text/plain;q=0.5",
+        )
+        .send()
+        .map_err(|error| format!("request failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_HTML_BYTES)
+    {
+        return Err("page is too large to preview".to_owned());
+    }
+    let mut body = Vec::new();
+    response
+        .take(MAX_HTML_BYTES)
+        .read_to_end(&mut body)
+        .map_err(|error| format!("read failed: {error}"))?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+fn fetch_image(url: &Url) -> Option<PreviewImage> {
+    let response = client()
+        .ok()?
+        .get(url.as_str())
+        .header("Accept", "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,*/*;q=0.5")
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_IMAGE_BYTES)
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    response.take(MAX_IMAGE_BYTES).read_to_end(&mut body).ok()?;
+    let decoded = image::load_from_memory(&body).ok()?;
+    let decoded = if decoded.width() > MAX_IMAGE_EDGE || decoded.height() > MAX_IMAGE_EDGE {
+        decoded.resize(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, FilterType::Lanczos3)
+    } else {
+        decoded
+    };
+    let (width, height) = (decoded.width(), decoded.height());
+    let mut png = Vec::new();
+    decoded
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(PreviewImage { png, width, height })
+}
+
+fn resolve(base: &Url, value: &str) -> Option<Url> {
+    let url = Url::parse(value).or_else(|_| base.join(value)).ok()?;
+    validate_target(url.as_str()).ok()
+}
+
+/// Fetch bounded metadata and preview images for one public HTTP(S) URL.
+pub fn fetch(raw_url: &str) -> Result<LinkMetadata, String> {
+    let base = validate_target(raw_url)?;
+    let html = fetch_html(&base)?;
+    let title = meta_content(&html, &["og:title", "twitter:title"])
+        .and_then(|value| bounded(&value, MAX_TITLE_CHARS))
+        .or_else(|| html_title(&html).and_then(|value| bounded(&value, MAX_TITLE_CHARS)));
+    let description = meta_content(
+        &html,
+        &["og:description", "twitter:description", "description"],
+    )
+    .and_then(|value| bounded(&value, MAX_DESCRIPTION_CHARS));
+    let site_name =
+        meta_content(&html, &["og:site_name"]).and_then(|value| bounded(&value, MAX_TITLE_CHARS));
+    let image_url = meta_content(&html, &["og:image", "og:image:url", "twitter:image"])
+        .and_then(|value| resolve(&base, &value));
+    let favicon_url = link_icon_href(&html)
+        .and_then(|value| resolve(&base, &value))
+        .or_else(|| resolve(&base, "/favicon.ico"));
+    let image = image_url.as_ref().and_then(fetch_image);
+    let favicon = favicon_url.as_ref().and_then(fetch_image);
+    Ok(LinkMetadata {
+        title,
+        description,
+        site_name,
+        image,
+        favicon,
+        final_url: base.as_str().chars().take(MAX_URL_CHARS).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_and_non_http_targets_are_refused() {
+        for url in [
+            "http://localhost/",
+            "http://127.0.0.1/",
+            "http://[::1]/",
+            "http://192.168.1.2/",
+            "file:///etc/passwd",
+            "https://user:pass@example.test/",
+            "https://example.test:8443/",
+        ] {
+            assert!(validate_target(url).is_err(), "{url}");
+        }
+        assert!(validate_target("https://example.test/docs").is_ok());
+    }
+
+    #[test]
+    fn metadata_and_entities_are_parsed_without_html_dependencies() {
+        let html = r#"
+            <html><head><title>Fallback &amp; title</title>
+            <meta property="og:title" content="Ansa &quot;preview&quot;">
+            <meta property="og:description" content="A &lt;bounded&gt; description">
+            <meta property="og:image" content="/card.png">
+            <link rel="icon" href="/icon.png">
+            </head></html>
+        "#;
+        assert_eq!(
+            meta_content(html, &["og:title"]).as_deref(),
+            Some("Ansa \"preview\"")
+        );
+        assert_eq!(
+            meta_content(html, &["og:description"]).as_deref(),
+            Some("A <bounded> description")
+        );
+        assert_eq!(html_title(html).as_deref(), Some("Fallback &amp; title"));
+        assert_eq!(link_icon_href(html).as_deref(), Some("/icon.png"));
+        assert_eq!(decoded_entity("a &amp; b &#x41;"), "a & b A");
+    }
+}

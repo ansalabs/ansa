@@ -166,7 +166,7 @@ insertion uses the shared copy-first transaction.
 
 - `cargo test --workspace --locked --offline --no-fail-fast` — every result line
   passed; focused counts include clipboard 111+2 ignored, snippets 20, scripts
-  17, platform-api 66, platform-windows 144+2 ignored, alpha 30+11+6, UI 52.
+  17, platform-api 66, platform-windows 144+2 ignored, alpha 30+11+6, UI 58.
 - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` —
   exit 0; only the existing `proc-macro-error2` future-incompatibility note.
 - `cargo fmt --all -- --check` — clean.
@@ -205,5 +205,6 @@ do not verify the current blur. See the [ANS-75 validation notes](validation-202
 - P03 secrets and P04 clipboard payloads are sealed with Windows DPAPI on Windows and with a 32-byte OS-keyring key plus XChaCha20-Poly1305 on macOS Keychain and Linux Secret Service. Explicit passphrase (Argon2id-wrapped data key) and memory-only modes are available; there is no plaintext fallback. Vault/clipboard files contain only ciphertext plus non-sensitive metadata. `lock()` is a session gate rather than cryptographic re-authentication, and same-user processes allowed by the OS provider can access the key or decrypt DPAPI data.
 - P05 defaults to copy-only. Automatic insertion has no Windows host in this slice; it must not report `Inserted` without destination evidence, and it never restores an older clipboard value over a newer user copy.
 - The emoji dataset is embedded, offline and pinned by version and checksum. The checksum is an integrity pin, not a cryptographic signature.
+- Link preview is the only network path. It runs only after a user selects an HTTP(S) clipboard link and is restricted to public hosts on HTTP(S) ports, with a 6 s timeout, three redirects, 512 KiB HTML and 1 MiB image caps. Private/loopback/link-local hosts and credentials are refused. Fetched strings are untrusted display text; images are decoded, resized and re-encoded before rendering. DNS rebinding and a hostile origin remain residual risks, and there is no per-site opt-out or persistent cache yet.
 - `ansa doctor` probes capability only; it does not register a global hotkey. No account, network service, automatic paste, clipboard history or extension execution is enabled in this slice.
 - No user query text is logged by the desktop. CLI stdout deliberately contains the results the user requested.

@@ -59,9 +59,12 @@ already-tested crates:
   copy-only fallback or unverified insertion truthfully. Agents, MCP, file
   search and a full snippet/script editor remain scaffolds.
 
-There is no network access, no account, no installer and no feature-freeze
-evidence yet. Automatic paste is opt-in and Windows-only in practice; macOS and
-Linux currently use the copy-only fallback.
+The core launcher and search path are offline. The only network path is the
+clipboard link preview: selecting an HTTP(S) link fetches bounded page metadata,
+favicon and OpenGraph image from that public host. There is no account, no
+telemetry, no installer and no feature-freeze evidence yet. Automatic paste is
+opt-in and Windows-only in practice; macOS and Linux currently use the copy-only
+fallback.
 
 ## Build and run from a clean profile
 
@@ -220,7 +223,7 @@ searches licensed emoji, persists onboarding state, routes calculator input,
 executes a registry action through a fake host, reconciles an uncertain
 registry outcome, maps application launch outcomes truthfully in the CLI and UI,
 and survives 1,000 deterministic summon/query/selection cycles with stale-batch
-rejection and bounded queues. The desktop has 52 focused tests and a 54-stage
+rejection and bounded queues. The desktop has 58 focused tests and a 54-stage
 synthetic interaction smoke covering keyboard-only setup, bounded emoji
 navigation, first/last and Ctrl+N/P navigation, action-panel edges, the
 provider-backed no-mouse summon/search/act/dismiss journey and the explicit

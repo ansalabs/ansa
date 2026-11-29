@@ -38,6 +38,7 @@ mod dispatch;
 mod feature_mode;
 mod input;
 mod launcher_view;
+mod link_preview;
 mod navigation;
 mod shell;
 mod views;

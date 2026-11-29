@@ -31,7 +31,7 @@ impl Launcher {
             return;
         }
         if self.local.mode.is_some() {
-            self.feature_navigate(delta);
+            self.feature_navigate(delta, cx);
             cx.notify();
             return;
         }
@@ -106,7 +106,7 @@ impl Launcher {
             return;
         }
         if self.local.mode.is_some() {
-            self.feature_navigate(if first { -10_000 } else { 10_000 });
+            self.feature_navigate(if first { -10_000 } else { 10_000 }, cx);
             cx.notify();
             return;
         }

@@ -8,6 +8,7 @@
 //! the shell does not need a new `CommandKind` for UI navigation. Global search
 //! still sees the same features through `ansa_alpha` providers.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ansa_alpha::{
@@ -28,7 +29,7 @@ use gpui::{ClipboardItem, Context, Window};
 
 use crate::views::clipboard::{
     ClipboardAction, ClipboardKind, ClipboardMode, ClipboardPreview, ClipboardRow, ClipboardStatus,
-    ClipboardTypeFilter,
+    ClipboardTypeFilter, LinkPreview, LinkPreviewStatus,
 };
 use crate::views::scripts::{
     ConsoleStream, ScriptAction, ScriptConsoleEvent, ScriptIntent, ScriptRow, ScriptsMode,
@@ -329,6 +330,9 @@ pub(crate) struct LocalFeatures {
     pub(crate) script_poll: u64,
     pub(crate) clipboard_menu: Option<usize>,
     pub(crate) clipboard_type_open: bool,
+    pub(crate) link_cache: HashMap<String, LinkPreview>,
+    pub(crate) link_loading: Option<String>,
+    pub(crate) link_generation: u64,
     pub(crate) snippets_attempted: bool,
     pub(crate) scripts_attempted: bool,
     pub(crate) clipboard_attempted: bool,
@@ -349,6 +353,9 @@ impl Default for LocalFeatures {
             script_poll: 0,
             clipboard_menu: None,
             clipboard_type_open: false,
+            link_cache: HashMap::new(),
+            link_loading: None,
+            link_generation: 0,
             snippets_attempted: false,
             scripts_attempted: false,
             clipboard_attempted: false,
@@ -525,6 +532,7 @@ impl crate::Launcher {
         let Some(service) = self.local.clipboard.as_mut() else {
             return;
         };
+        let mut stored = false;
         match service.poll(unix_now()) {
             Ok(ansa_clipboard::CaptureReport::Stored(record)) => {
                 self.local.warning = None;
@@ -532,16 +540,21 @@ impl crate::Launcher {
                     self.registry
                         .register_provider(clipboard_provider(&matches));
                     if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+                        mode.set_now(unix_now());
                         mode.set_rows(clipboard_rows(&matches));
                     }
                 }
                 let _ = record;
-                cx.notify();
+                stored = true;
             }
             Ok(_) => {}
             Err(error) => {
                 self.local.warning = Some(format!("Clipboard capture: {error}"));
             }
+        }
+        if stored {
+            self.load_clipboard_preview(cx);
+            cx.notify();
         }
     }
 
@@ -568,7 +581,7 @@ impl crate::Launcher {
             mode.set_query(&rest);
         }
         if kind == FeatureKind::Clipboard {
-            self.refresh_clipboard_rows(&rest);
+            self.refresh_clipboard_rows(&rest, cx);
         }
     }
 
@@ -616,7 +629,7 @@ impl crate::Launcher {
         }
     }
 
-    fn refresh_clipboard_rows(&mut self, query: &str) {
+    fn refresh_clipboard_rows(&mut self, query: &str, cx: &mut Context<Self>) {
         let Some(service) = self.local.clipboard.as_mut() else {
             return;
         };
@@ -630,11 +643,11 @@ impl crate::Launcher {
             mode.set_rows(rows);
             mode.set_session(state.locked, state.paused, state.private_mode);
         }
-        self.load_clipboard_preview();
+        self.load_clipboard_preview(cx);
     }
 
     /// Navigates inside an active feature surface.
-    pub(crate) fn feature_navigate(&mut self, delta: i32) {
+    pub(crate) fn feature_navigate(&mut self, delta: i32, cx: &mut Context<Self>) {
         if let Some(mode) = self.local.mode.as_mut() {
             mode.select(delta);
         }
@@ -642,12 +655,12 @@ impl crate::Launcher {
             self.local.mode.as_ref().map(FeatureMode::kind),
             Some(FeatureKind::Clipboard)
         ) {
-            self.load_clipboard_preview();
+            self.load_clipboard_preview(cx);
         }
     }
 
     /// Selects a row from a pointer click.
-    pub(crate) fn select_feature_row(&mut self, index: usize) {
+    pub(crate) fn select_feature_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(mode) = self.local.mode.as_mut() {
             mode.select_index(index);
         }
@@ -655,7 +668,7 @@ impl crate::Launcher {
             self.local.mode.as_ref().map(FeatureMode::kind),
             Some(FeatureKind::Clipboard)
         ) {
-            self.load_clipboard_preview();
+            self.load_clipboard_preview(cx);
         }
     }
 
@@ -668,20 +681,24 @@ impl crate::Launcher {
     }
 
     /// Sets the clipboard type filter and refreshes the selected preview.
-    pub(crate) fn set_clipboard_type_filter(&mut self, filter: ClipboardTypeFilter) {
+    pub(crate) fn set_clipboard_type_filter(
+        &mut self,
+        filter: ClipboardTypeFilter,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
             mode.set_type_filter(filter);
         }
         self.local.clipboard_type_open = false;
-        self.load_clipboard_preview();
+        self.load_clipboard_preview(cx);
     }
 
     /// Cycles All → Text → Link → Image for a keyboard fallback.
-    pub(crate) fn cycle_clipboard_type_filter(&mut self) {
+    pub(crate) fn cycle_clipboard_type_filter(&mut self, cx: &mut Context<Self>) {
         if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
             mode.cycle_type_filter();
         }
-        self.load_clipboard_preview();
+        self.load_clipboard_preview(cx);
     }
 
     /// Whether the type dropdown is open.
@@ -696,7 +713,7 @@ impl crate::Launcher {
     }
 
     /// Loads the full selected-item preview from the sealed store.
-    pub(crate) fn load_clipboard_preview(&mut self) {
+    pub(crate) fn load_clipboard_preview(&mut self, cx: &mut Context<Self>) {
         let row = match self.local.mode.as_ref() {
             Some(FeatureMode::Clipboard(mode)) => mode.selected().cloned(),
             _ => None,
@@ -707,13 +724,14 @@ impl crate::Launcher {
             }
             return;
         };
-        let Some(service) = self.local.clipboard.as_mut() else {
-            return;
+        let decrypted = match self.local.clipboard.as_mut() {
+            Some(service) => service.store_mut().decrypt_item(row.id),
+            None => return,
         };
         let mut text;
         let mut url = row.url.clone();
         let mut characters = row.characters;
-        match service.store_mut().decrypt_item(row.id) {
+        match decrypted {
             Ok(decrypted) => match &decrypted.content {
                 ClipboardContent::Text(value) => {
                     text = value.clone();
@@ -742,6 +760,17 @@ impl crate::Launcher {
             text = text.chars().take(MAX_CLIPBOARD_PREVIEW_CHARS).collect();
         }
         let words = text.split_whitespace().count();
+        let link_url = (row.kind == ClipboardKind::Link)
+            .then(|| url.clone().unwrap_or_default())
+            .filter(|value| !value.is_empty());
+        let cached = link_url
+            .as_ref()
+            .and_then(|value| self.local.link_cache.get(value).cloned());
+        let loading = link_url
+            .as_ref()
+            .is_some_and(|value| self.local.link_loading.as_deref() == Some(value.as_str()));
+        let link = (row.kind == ClipboardKind::Link)
+            .then(|| cached.clone().unwrap_or_else(LinkPreview::loading));
         let preview = ClipboardPreview {
             kind: row.kind,
             text,
@@ -753,10 +782,51 @@ impl crate::Launcher {
             source: row.source.clone(),
             captured_at: row.captured_at,
             pinned: row.pinned,
+            link,
         };
         if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
             mode.set_preview(Some(preview));
         }
+        if let Some(url) = link_url
+            && cached.is_none()
+            && !loading
+        {
+            self.start_link_preview_fetch(url, cx);
+        }
+    }
+
+    fn start_link_preview_fetch(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.local.link_loading.as_deref() == Some(url.as_str()) {
+            return;
+        }
+        self.local.link_generation = self.local.link_generation.wrapping_add(1);
+        let generation = self.local.link_generation;
+        self.local.link_loading = Some(url.clone());
+        let (sender, receiver) = async_channel::bounded(1);
+        let worker_url = url.clone();
+        std::thread::spawn(move || {
+            let result = crate::link_preview::fetch(&worker_url);
+            let _ = sender.try_send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = receiver.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.local.link_generation != generation {
+                    return;
+                }
+                this.local.link_loading = None;
+                let preview = match result {
+                    Ok(metadata) => link_preview_from_metadata(metadata),
+                    Err(error) => LinkPreview::failed(error),
+                };
+                this.local.link_cache.insert(url, preview);
+                this.load_clipboard_preview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Whether the clipboard action menu is open.
@@ -878,7 +948,7 @@ impl crate::Launcher {
                     if let Some(service) = self.local.clipboard.as_mut() {
                         let _ = service.pin(id, pinned);
                     }
-                    self.refresh_clipboard_rows("");
+                    self.refresh_clipboard_rows("", cx);
                     self.rebuild_feature_providers();
                 }
                 cx.notify();
@@ -890,7 +960,7 @@ impl crate::Launcher {
                 };
                 if let Some(ClipboardAction::Delete { id }) = action {
                     self.delete_clipboard_item(id);
-                    self.refresh_clipboard_rows("");
+                    self.refresh_clipboard_rows("", cx);
                     self.rebuild_feature_providers();
                 }
                 cx.notify();
@@ -899,7 +969,7 @@ impl crate::Launcher {
                 if let Some(service) = self.local.clipboard.as_mut() {
                     let _ = service.clear();
                 }
-                self.refresh_clipboard_rows("");
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
             }
@@ -913,7 +983,7 @@ impl crate::Launcher {
                     service.set_paused(!paused);
                 }
                 self.persist_clipboard_flag(SettingKey::ClipboardPaused, !paused);
-                self.refresh_clipboard_rows("");
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
             }
@@ -927,16 +997,17 @@ impl crate::Launcher {
                     service.set_private_mode(!private);
                 }
                 self.persist_clipboard_flag(SettingKey::ClipboardPrivate, !private);
-                self.refresh_clipboard_rows("");
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
             }
             ClipboardMenuAction::CycleType => {
-                self.cycle_clipboard_type_filter();
+                self.cycle_clipboard_type_filter(cx);
                 cx.notify();
             }
             ClipboardMenuAction::Refresh => {
-                self.refresh_clipboard_rows("");
+                self.local.link_cache.clear();
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
             }
@@ -1097,7 +1168,7 @@ impl crate::Launcher {
                     match service.clear() {
                         Ok(count) => {
                             self.status = format!("Cleared {count} clipboard item(s)");
-                            self.refresh_clipboard_rows("");
+                            self.refresh_clipboard_rows("", cx);
                         }
                         Err(error) => self.status = format!("Clear failed: {error}"),
                     }
@@ -1117,7 +1188,7 @@ impl crate::Launcher {
                     };
                 }
                 self.persist_clipboard_flag(SettingKey::ClipboardPaused, paused);
-                self.refresh_clipboard_rows("");
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
                 return;
@@ -1133,7 +1204,7 @@ impl crate::Launcher {
                     };
                 }
                 self.persist_clipboard_flag(SettingKey::ClipboardPrivate, private);
-                self.refresh_clipboard_rows("");
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
                 return;
@@ -1160,7 +1231,7 @@ impl crate::Launcher {
                 } else {
                     format!("Clipboard item {id} was not found")
                 };
-                self.refresh_clipboard_rows("");
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
                 return;
@@ -1173,7 +1244,7 @@ impl crate::Launcher {
             };
             if let Some(ClipboardAction::Delete { id }) = action {
                 self.delete_clipboard_item(id);
-                self.refresh_clipboard_rows("");
+                self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
                 return;
@@ -1186,7 +1257,7 @@ impl crate::Launcher {
             && let Ok(id) = rest.trim().parse::<u64>()
         {
             self.delete_clipboard_item(id);
-            self.refresh_clipboard_rows("");
+            self.refresh_clipboard_rows("", cx);
             self.rebuild_feature_providers();
             cx.notify();
             return;
@@ -1830,6 +1901,17 @@ impl crate::Launcher {
             }
         }
         processed
+    }
+}
+
+fn link_preview_from_metadata(metadata: crate::link_preview::LinkMetadata) -> LinkPreview {
+    LinkPreview {
+        title: metadata.title,
+        description: metadata.description,
+        site_name: metadata.site_name,
+        image: metadata.image,
+        favicon: metadata.favicon,
+        status: LinkPreviewStatus::Ready,
     }
 }
 

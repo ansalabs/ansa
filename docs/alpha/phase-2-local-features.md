@@ -116,7 +116,7 @@ ansa-scripts          17 passed
 ansa-platform-api     66 passed
 ansa-platform-windows 144 passed, 2 ignored
 ansa-alpha            30 unit + 11 integration + 6 catalog passed
-ansa-ui-gpui          52 passed
+ansa-ui-gpui          58 passed
 ```
 
 The ignored clipboard tests are manual native probes. The ignored
@@ -140,9 +140,18 @@ generic feature list:
   (links) and Copied rows.
 - Text: document icon, wrapping monospace preview, exact metadata character
   count and a word count over the bounded preview (64 KiB cap).
-- Link: detected locally from an `http(s)://` first line; large link card with
-  domain/URL and a readable fallback. **No favicon or OpenGraph metadata is
-  fetched** because this build is offline; the card says so.
+- Link: detected locally from an `http(s)://` first line. Selecting a link
+  starts a bounded network fetch for `<title>`/OpenGraph title, description,
+  site name, OpenGraph image and favicon; the card shows the fetched banner,
+  favicon, title, description and URL, with the local domain/URL card as the
+  loading/failure fallback. Fetching happens only when a link row is selected,
+  never for the whole history. Public HTTP(S) hosts and ports only; private,
+  loopback and link-local targets are refused on the initial request and on
+  every redirect. Timeout, redirects, HTML size and image size are bounded;
+  images are decoded, resized to at most 512 px and re-encoded as PNG before
+  rendering. DNS rebinding and hostile metadata remain residual risks; treat
+  all fetched strings as untrusted display text. Results are cached in memory
+  for the session only.
 - Image: the UI models an Image type and shows a centered explicit unsupported
   state. **Image capture is still not implemented in `ansa-clipboard`**, so no
   real image row can be produced in this build.
@@ -153,8 +162,9 @@ generic feature list:
   clickable.
 
 Day grouping and copied times use UTC because the launcher has no local-time
-dependency; a user near midnight may see a UTC-based boundary. Image preview,
-favicons and link metadata are follow-up work tied to the backend, not layout.
+dependency; a user near midnight may see a UTC-based boundary. Image preview
+still depends on the clipboard backend adding image capture; the UI and filter
+are ready but no image rows can be produced yet.
 
 ## First dogfood follow-up (28 November)
 
