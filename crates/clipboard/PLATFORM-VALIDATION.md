@@ -583,7 +583,7 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
 - Windows image capture is bounded and lossy: DIB pixels are decoded, resized
   to at most 1280 px and re-encoded as PNG until they fit the sealed item
   budget; original encoding, animation and colour profile are not preserved.
-  OCR, image copy/insertion, file promises, legacy X11 encodings, primary
+  OCR, automatic image insertion, file promises, legacy X11 encodings, primary
   selection, remote X11, drag-and-drop and mixed remote file lists are
   unsupported. The crate also does not wire polling or OS lock events; the host
   must do so.

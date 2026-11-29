@@ -161,8 +161,9 @@ generic feature list:
   decoded edge to 1280 px, re-encodes until it fits the sealed item budget and
   stores the exact pixel dimensions. The card shows `Image (W×H)` in the list,
   a centered fitted preview without cropping, and Dimensions in Information.
-  macOS/Linux image capture is still unsupported, and image copy/insertion is
-  not implemented; Enter reports that truthfully.
+  Copy (and Enter) writes the PNG back to the OS clipboard through `arboard`;
+  automatic image insertion is not implemented, so Enter reports copy-and-paste
+  manually. macOS/Linux image capture is still unsupported.
 - Footer: `Clipboard History`, `Paste ↵` and `Actions Ctrl+K`.
 - Keyboard: Up/Down update the preview, Enter pastes, Esc closes the overlay or
   leaves the mode; Ctrl+K opens a keyboard action menu (Paste, Copy, Pin,

@@ -642,6 +642,13 @@ fn action_menu(launcher: &Launcher, palette: Palette, cx: &mut Context<Launcher>
 /// Clipboard-specific footer with the History label and Paste/Actions hints.
 pub(crate) fn footer(launcher: &Launcher, palette: Palette, cx: &mut Context<Launcher>) -> Div {
     let theme = palette.theme;
+    let status = match launcher.local.mode.as_ref() {
+        Some(FeatureMode::Clipboard(mode)) => match mode.status() {
+            crate::views::clipboard::ClipboardStatus::Message(message) => Some(message.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
     let paste = div()
         .id("clipboard-paste")
         .flex()
@@ -699,7 +706,16 @@ pub(crate) fn footer(launcher: &Launcher, palette: Palette, cx: &mut Context<Lau
                         .text_xs()
                         .text_color(theme.text)
                         .child("Clipboard History"),
-                ),
+                )
+                .when_some(status, |el, status| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_text)
+                            .truncate()
+                            .child(status),
+                    )
+                }),
         )
         .child(
             div()

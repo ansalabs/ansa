@@ -1401,8 +1401,29 @@ impl crate::Launcher {
                 _ => false,
             };
         if image_only {
-            self.status =
-                "Image preview only — image copy and insertion are not implemented".to_owned();
+            let result = self
+                .local
+                .clipboard
+                .as_mut()
+                .ok_or_else(|| "clipboard history is unavailable".to_owned())
+                .and_then(|service| {
+                    let decrypted = service
+                        .store_mut()
+                        .decrypt_item(id)
+                        .map_err(|error| error.to_string())?;
+                    match &decrypted.content {
+                        ClipboardContent::Image { png, .. } => copy_png_image(png),
+                        _ => Err("clipboard item is not an image".to_owned()),
+                    }
+                });
+            self.status = match result {
+                Ok(()) if insert => {
+                    "Image copied — automatic image insertion is not implemented; paste manually"
+                        .to_owned()
+                }
+                Ok(()) => "Image copied — paste manually".to_owned(),
+                Err(error) => format!("Image copy failed: {error}"),
+            };
             cx.notify();
             return;
         }
@@ -2022,6 +2043,22 @@ impl crate::Launcher {
         }
         processed
     }
+}
+
+fn copy_png_image(png: &[u8]) -> Result<(), String> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|error| format!("decode PNG: {error}"))?
+        .to_rgba8();
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|error| format!("open clipboard: {error}"))?;
+    clipboard
+        .set_image(arboard::ImageData {
+            width,
+            height,
+            bytes: std::borrow::Cow::Owned(image.into_raw()),
+        })
+        .map_err(|error| format!("write image: {error}"))
 }
 
 fn link_preview_from_metadata(metadata: crate::link_preview::LinkMetadata) -> LinkPreview {

@@ -719,6 +719,32 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "name": "arboard",
+      "versionInfo": "3.5.0",
+      "downloadLocation": "https://crates.io/api/v1/crates/arboard/3.5.0/download",
+      "sourceInfo": "registry+https://github.com/rust-lang/crates.io-index",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: windows, macos, linux; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: MIT OR Apache-2.0",
+      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "c1df21f715862ede32a0c525ce2ca4d52626bb0007f8c18b87a384503ac33e70"
+        }
+      ],
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/arboard@3.5.0"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-Package-arg-enum-proc-macro-0.3.4-a217e7e7d4",
       "name": "arg_enum_proc_macro",
       "versionInfo": "0.3.4",
@@ -2747,6 +2773,32 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-Package-clipboard-win-5.4.3-31703f3533",
+      "name": "clipboard-win",
+      "versionInfo": "5.4.3",
+      "downloadLocation": "https://crates.io/api/v1/crates/clipboard-win/5.4.3/download",
+      "sourceInfo": "registry+https://github.com/rust-lang/crates.io-index",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "BSL-1.0",
+      "copyrightText": "NOASSERTION",
+      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: windows; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: BSL-1.0",
+      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a"
+        }
+      ],
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/clipboard-win@5.4.3"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-Package-cmov-0.5.4-89ab5304e0",
       "name": "cmov",
       "versionInfo": "0.5.4",
@@ -4667,6 +4719,32 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:cargo/errno@0.3.14"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-error-code-3.4.0-e5586db439",
+      "name": "error-code",
+      "versionInfo": "3.4.0",
+      "downloadLocation": "https://crates.io/api/v1/crates/error-code/3.4.0/download",
+      "sourceInfo": "registry+https://github.com/rust-lang/crates.io-index",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "BSL-1.0",
+      "copyrightText": "NOASSERTION",
+      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: windows; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: BSL-1.0",
+      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
+        }
+      ],
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/error-code@3.4.0"
         }
       ]
     },
@@ -9689,6 +9767,32 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110",
+      "name": "objc2-core-graphics",
+      "versionInfo": "0.3.2",
+      "downloadLocation": "https://crates.io/api/v1/crates/objc2-core-graphics/0.3.2/download",
+      "sourceInfo": "registry+https://github.com/rust-lang/crates.io-index",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Zlib OR Apache-2.0 OR MIT",
+      "copyrightText": "NOASSERTION",
+      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: macos; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: Zlib OR Apache-2.0 OR MIT",
+      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
+        }
+      ],
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/objc2-core-graphics@0.3.2"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-Package-objc2-encode-4.1.0-bc17b71252",
       "name": "objc2-encode",
       "versionInfo": "4.1.0",
@@ -9737,6 +9841,32 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:cargo/objc2-foundation@0.3.2"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-objc2-io-surface-0.3.2-90b63ea87a",
+      "name": "objc2-io-surface",
+      "versionInfo": "0.3.2",
+      "downloadLocation": "https://crates.io/api/v1/crates/objc2-io-surface/0.3.2/download",
+      "sourceInfo": "registry+https://github.com/rust-lang/crates.io-index",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "Zlib OR Apache-2.0 OR MIT",
+      "copyrightText": "NOASSERTION",
+      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: macos; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: Zlib OR Apache-2.0 OR MIT",
+      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
+        }
+      ],
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/objc2-io-surface@0.3.2"
         }
       ]
     },
@@ -17758,8 +17888,8 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT OR Apache-2.0",
       "copyrightText": "NOASSERTION",
-      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: locked-but-not-in-declared-ci-target; Platforms: none; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: MIT OR Apache-2.0",
-      "comment": "Review status: unreviewed; platform scope: locked-but-not-in-declared-ci-target",
+      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: windows; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: MIT OR Apache-2.0",
+      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
       "checksums": [
         {
           "algorithm": "SHA256",
@@ -19993,6 +20123,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-arboard-3.5.0-0d59392afd"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-arg-enum-proc-macro-0.3.4-a217e7e7d4"
     },
     {
@@ -20383,6 +20518,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-clipboard-win-5.4.3-31703f3533"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-cmov-0.5.4-89ab5304e0"
     },
     {
@@ -20749,6 +20889,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-errno-0.3.14-45d01b0059"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-error-code-3.4.0-e5586db439"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -21718,12 +21863,22 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-objc2-encode-4.1.0-bc17b71252"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-objc2-foundation-0.3.2-1f43dfc729"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-io-surface-0.3.2-90b63ea87a"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -24293,6 +24448,11 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-arboard-3.5.0-0d59392afd"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-async-channel-2.5.0-c782431403"
     },
     {
@@ -24399,6 +24559,66 @@
       "spdxElementId": "SPDXRef-Package-ar-archive-writer-0.5.3-8eaaaefc7e",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-object-0.39.1-b2305c45b0"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-clipboard-win-5.4.3-31703f3533"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-image-0.25.10-4e9befc4d3"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-log-0.4.35-9120fe7d73"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-0.6.5-bed3e32158"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-app-kit-0.3.2-22af0579ce"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-core-foundation-0.3.2-b4b187d37d"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-foundation-0.3.2-1f43dfc729"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-parking-lot-0.12.5-3f695ef456"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-percent-encoding-2.3.2-ad751af308"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-windows-sys-0.59.0-1321b794f1"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-arboard-3.5.0-0d59392afd",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-x11rb-0.13.2-436185cc81"
     },
     {
       "spdxElementId": "SPDXRef-Package-arg-enum-proc-macro-0.3.4-a217e7e7d4",
@@ -25719,6 +25939,11 @@
       "spdxElementId": "SPDXRef-Package-clang-sys-1.9.1-dc7bfec79a",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-libloading-0.8.9-4d160f32a5"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-clipboard-win-5.4.3-31703f3533",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-error-code-3.4.0-e5586db439"
     },
     {
       "spdxElementId": "SPDXRef-Package-cocoa-0.25.0-1b934d3035",
@@ -29468,6 +29693,11 @@
     {
       "spdxElementId": "SPDXRef-Package-objc2-app-kit-0.3.2-22af0579ce",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-app-kit-0.3.2-22af0579ce",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-objc2-foundation-0.3.2-1f43dfc729"
     },
     {
@@ -29491,6 +29721,31 @@
       "relatedSpdxElement": "SPDXRef-Package-objc2-0.6.5-bed3e32158"
     },
     {
+      "spdxElementId": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-bitflags-2.13.2-7d2573190d"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-dispatch2-0.3.1-f20769344c"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-0.6.5-bed3e32158"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-core-foundation-0.3.2-b4b187d37d"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-core-graphics-0.3.2-79ab71b110",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-io-surface-0.3.2-90b63ea87a"
+    },
+    {
       "spdxElementId": "SPDXRef-Package-objc2-foundation-0.3.2-1f43dfc729",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-bitflags-2.13.2-7d2573190d"
@@ -29502,6 +29757,21 @@
     },
     {
       "spdxElementId": "SPDXRef-Package-objc2-foundation-0.3.2-1f43dfc729",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-core-foundation-0.3.2-b4b187d37d"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-io-surface-0.3.2-90b63ea87a",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-bitflags-2.13.2-7d2573190d"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-io-surface-0.3.2-90b63ea87a",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-objc2-0.6.5-bed3e32158"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-objc2-io-surface-0.3.2-90b63ea87a",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-objc2-core-foundation-0.3.2-b4b187d37d"
     },
@@ -34454,6 +34724,6 @@
       "comment": "Review statuses are explicit per package. All third-party packages are unreviewed unless review-status.toml records evidence."
     }
   ],
-  "documentNamespace": "https://ansa.invalid/spdx/cargo-lock-lf-7349c2016aa25daa74e5df4f0c55cbe62109b65f3e520ef5d4f3ddc4119667ae-c767a8977641f7a666a53e1ce59a5dadf51f76eafa64fea9d9996a12f57b908f",
-  "comment": "Cargo.lock SHA-256 (LF-normalized, CRLF pairs only): 7349c2016aa25daa74e5df4f0c55cbe62109b65f3e520ef5d4f3ddc4119667ae. SPDX content digest: c767a8977641f7a666a53e1ce59a5dadf51f76eafa64fea9d9996a12f57b908f."
+  "documentNamespace": "https://ansa.invalid/spdx/cargo-lock-lf-4c64ef56f4d524b36921a1ee81e24951b970c130d6210629f98ce4c8af43eb22-42be671f01ac9e5a6a865f579e8280f7e621c47e150914d1380f93d8f48def8f",
+  "comment": "Cargo.lock SHA-256 (LF-normalized, CRLF pairs only): 4c64ef56f4d524b36921a1ee81e24951b970c130d6210629f98ce4c8af43eb22. SPDX content digest: 42be671f01ac9e5a6a865f579e8280f7e621c47e150914d1380f93d8f48def8f."
 }
