@@ -175,6 +175,33 @@ dependency; a user near midnight may see a UTC-based boundary. Image capture is
 implemented on Windows only; macOS/Linux still report image capture as
 unsupported, and image insertion is not implemented on any platform.
 
+## Reference comparison: asyar clipboard images
+
+Checked `github.com/Xoshbin/asyar` (MIT/Apache-2.0) for its image clipboard
+approach. Relevant differences:
+
+- Asyar reads/writes images through `arboard` on every platform, so its capture
+  and copy paths are cross-platform. Ansa currently uses a reviewed Windows
+  `CF_DIB`/`CF_DIBV5` decoder for capture and now uses `arboard` only for image
+  copy.
+- Asyar's clipboard plugin writes every image to an app-data PNG file keyed by
+  a hash, then moves it to a per-item cache file and stores that path in the
+  history row. Ansa keeps the bounded PNG inside the vault-sealed history
+  envelope instead; there is no plaintext image file or path in metadata.
+- Asyar loads the image asynchronously from the file into a blob URL and shows
+  a loading state. Ansa decrypts the bounded PNG during selection and renders
+  it directly; the sealed item cap keeps that bounded, but it is synchronous.
+- Asyar prefers file references over image data because macOS screenshot tools
+  often place a file reference on the pasteboard. Ansa also checks file lists
+  before images and before text.
+- Asyar records image dimensions and byte size in metadata and renders
+  `object-contain` with a rounded border; Ansa records dimensions, labels rows
+  `Image (W×H)` and fits the preview without cropping.
+
+The adopted pieces are `arboard` for image copy, exact dimensions, image-only
+preview cards when artwork exists, and file-list precedence. The sealed-payload
+storage and Windows DIB capture remain deliberate Ansa choices.
+
 ## First dogfood follow-up (28 November)
 
 Four issues found in the first manual pass were fixed:
