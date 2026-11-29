@@ -335,14 +335,14 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
             let description = link.and_then(|link| link.description.clone());
             let site_name = link.and_then(|link| link.site_name.clone());
             let banner = link.and_then(|link| link.image.as_ref()).map(|image| {
-                div().w_full().h(px(132.)).overflow_hidden().child(
+                div().w_full().h(px(224.)).overflow_hidden().child(
                     img(std::sync::Arc::new(GpuiImage::from_bytes(
                         GpuiImageFormat::Png,
                         image.png.clone(),
                     )))
                     .size_full()
                     .rounded(px(10.))
-                    .object_fit(ObjectFit::Cover),
+                    .object_fit(ObjectFit::Contain),
                 )
             });
             let has_banner = banner.is_some();
@@ -401,55 +401,60 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                                     .child(badge),
                             )
                         })
-                        .child(
-                            div()
-                                .p_3()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .when_some(site_name, |el, name| {
-                                    el.child(
-                                        div().text_xs().text_color(theme.muted_text).child(name),
-                                    )
-                                })
-                                .child(div().text_size(px(20.)).truncate().child(title))
-                                .when_some(description, |el, description| {
-                                    el.child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(theme.muted_text)
-                                            .line_height(px(18.))
-                                            .max_h(px(36.))
-                                            .overflow_hidden()
-                                            .child(description),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .mt_1()
-                                        .text_xs()
-                                        .text_color(theme.muted_text)
-                                        .truncate()
-                                        .child(if path.is_empty() {
-                                            url.clone()
-                                        } else {
-                                            format!("{domain}{path}")
-                                        }),
-                                )
-                                .when_some(status, |el, status| {
-                                    el.child(
+                        .when(!has_banner, |el| {
+                            el.child(
+                                div()
+                                    .p_3()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .when_some(site_name, |el, name| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_text)
+                                                .child(name),
+                                        )
+                                    })
+                                    .child(div().text_size(px(20.)).truncate().child(title))
+                                    .when_some(description, |el, description| {
+                                        el.child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(theme.muted_text)
+                                                .line_height(px(18.))
+                                                .max_h(px(36.))
+                                                .overflow_hidden()
+                                                .child(description),
+                                        )
+                                    })
+                                    .child(
                                         div()
                                             .mt_1()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
                                             .text_xs()
                                             .text_color(theme.muted_text)
-                                            .child(icon(Icon::Info, 12., palette.subtle))
-                                            .child(status),
+                                            .truncate()
+                                            .child(if path.is_empty() {
+                                                url.clone()
+                                            } else {
+                                                format!("{domain}{path}")
+                                            }),
                                     )
-                                }),
-                        ),
+                                    .when_some(status, |el, status| {
+                                        el.child(
+                                            div()
+                                                .mt_1()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .text_xs()
+                                                .text_color(theme.muted_text)
+                                                .child(icon(Icon::Info, 12., palette.subtle))
+                                                .child(status),
+                                        )
+                                    }),
+                            )
+                        }),
                 )
                 .into_any_element()
         }
