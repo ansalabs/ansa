@@ -308,7 +308,9 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
     let content: AnyElement = match preview.kind {
         ClipboardKind::Text => div()
             .id("clipboard-text-preview")
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
             .p_5()
             .font_family(visual::MONO)
@@ -336,7 +338,7 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
             let site_name = link.and_then(|link| link.site_name.clone());
             let banner_size = link.and_then(|link| link.image.as_ref()).map(|image| {
                 let aspect = image.width.max(1) as f32 / image.height.max(1) as f32;
-                let height = 200.0_f32.min(448.0 / aspect);
+                let height = 240.0_f32.min(470.0 / aspect);
                 (height * aspect, height)
             });
             let banner = link
@@ -377,12 +379,15 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
             };
             div()
                 .id("clipboard-link-preview")
-                .size_full()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
                 .overflow_y_scroll()
-                .p_5()
+                .p_2()
                 .flex()
                 .flex_col()
                 .items_center()
+                .justify_center()
                 .child(
                     div()
                         .w(px(card_width))
@@ -467,7 +472,9 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .into_any_element()
         }
         ClipboardKind::Image => div()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
             .flex()
             .flex_col()
             .items_center()
@@ -482,7 +489,13 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
             )
             .into_any_element(),
     };
-    div().flex_1().min_h_0().child(content)
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .child(content)
 }
 
 fn information(preview: Option<&ClipboardPreview>, palette: Palette, now: u64) -> AnyElement {
