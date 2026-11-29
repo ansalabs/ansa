@@ -38,6 +38,7 @@ fn link_domain(url: &str) -> String {
 
 fn info_row(label: &str, value: impl Into<SharedString>, theme: Theme) -> Div {
     div()
+        .w_full()
         .flex()
         .items_center()
         .justify_between()
@@ -301,26 +302,29 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                     .child("Select an entry to preview it"),
             );
     };
-    let content: AnyElement =
-        match preview.kind {
-            ClipboardKind::Text => div()
-                .id("clipboard-text-preview")
-                .size_full()
-                .overflow_y_scroll()
-                .p_5()
-                .font_family(visual::MONO)
-                .text_size(px(13.))
-                .line_height(px(21.))
-                .text_color(theme.text)
-                .child(preview.text.clone())
-                .into_any_element(),
-            ClipboardKind::Link => {
-                let url = preview
-                    .url
-                    .clone()
-                    .unwrap_or_else(|| preview.text.lines().next().unwrap_or_default().to_owned());
-                let domain = link_domain(&url);
-                div()
+    let content: AnyElement = match preview.kind {
+        ClipboardKind::Text => div()
+            .id("clipboard-text-preview")
+            .size_full()
+            .overflow_y_scroll()
+            .p_5()
+            .font_family(visual::MONO)
+            .text_size(px(13.))
+            .line_height(px(21.))
+            .text_color(theme.text)
+            .child(preview.text.clone())
+            .into_any_element(),
+        ClipboardKind::Link => {
+            let url = preview
+                .url
+                .clone()
+                .unwrap_or_else(|| preview.text.lines().next().unwrap_or_default().to_owned());
+            let domain = link_domain(&url);
+            let path = url
+                .split_once(&domain)
+                .map(|(_, rest)| rest.to_owned())
+                .unwrap_or_default();
+            div()
                     .id("clipboard-link-preview")
                     .size_full()
                     .overflow_y_scroll()
@@ -331,58 +335,90 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(430.))
-                            .rounded(px(10.))
+                            .max_w(px(500.))
+                            .rounded(px(12.))
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.surface)
-                            .p_5()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
+                            .overflow_hidden()
                             .child(
                                 div()
+                                    .w_full()
+                                    .h(px(72.))
+                                    .bg(gpui::linear_gradient(
+                                        135.,
+                                        gpui::linear_color_stop(
+                                            theme.accent.opacity(0.35),
+                                            0.,
+                                        ),
+                                        gpui::linear_color_stop(
+                                            theme.surface_raised,
+                                            1.,
+                                        ),
+                                    ))
                                     .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(tile(Icon::Link, 40., palette))
+                                    .items_end()
+                                    .px_4()
+                                    .pb_3()
+                                    .child(tile(Icon::Link, 40., palette)),
+                            )
+                            .child(
+                                div()
+                                    .p_4()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().text_size(px(22.)).child(domain))
                                     .child(
                                         div()
+                                            .text_sm()
+                                            .text_color(theme.muted_text)
+                                            .line_height(px(20.))
+                                            .child(if path.is_empty() {
+                                                "/".to_owned()
+                                            } else {
+                                                path
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt_1()
+                                            .text_xs()
+                                            .text_color(theme.muted_text)
+                                            .truncate()
+                                            .child(url.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt_2()
                                             .flex()
-                                            .flex_col()
-                                            .min_w_0()
-                                            .child(div().text_size(px(22.)).child(domain))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_text)
-                                                    .truncate()
-                                                    .child(url.clone()),
-                                            ),
+                                            .items_center()
+                                            .gap_2()
+                                            .text_xs()
+                                            .text_color(theme.muted_text)
+                                            .child(icon(Icon::Info, 12., palette.subtle))
+                                            .child("Offline preview — favicon and page metadata are not fetched"),
                                     ),
-                            )
-                            .child(div().text_sm().text_color(theme.muted_text).child(
-                                "Link preview metadata is not fetched in this offline build.",
-                            )),
+                            ),
                     )
                     .into_any_element()
-            }
-            ClipboardKind::Image => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(tile(Icon::Image, 48., palette))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_text)
-                        .child("Image capture is not implemented in this build."),
-                )
-                .into_any_element(),
-        };
+        }
+        ClipboardKind::Image => div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(tile(Icon::Image, 48., palette))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_text)
+                    .child("Image capture is not implemented in this build."),
+            )
+            .into_any_element(),
+    };
     div().flex_1().min_h_0().child(content)
 }
 
@@ -424,7 +460,10 @@ fn information(preview: Option<&ClipboardPreview>, palette: Palette, now: u64) -
 
     div()
         .id("clipboard-information")
+        .w_full()
         .flex_none()
+        .flex()
+        .flex_col()
         .max_h(px(250.))
         .overflow_y_scroll()
         .border_t_1()
