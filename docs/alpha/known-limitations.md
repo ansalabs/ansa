@@ -121,10 +121,13 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   clipboard history are sealed with Windows DPAPI. Any same-user process can
   decrypt them; `lock()` is a session gate, not cryptographic re-authentication.
   There is no cross-user/machine recovery or backup migration yet.
-- **Clipboard capture is a poll, not an OS listener.** History has a split
-  search/preview UI and a 700 ms UI-thread poll. There is no platform clipboard
-  event stream. Windows captures and restores original PNG, CF_DIB and CF_DIBV5
-  image data within the history quota; only previews are downscaled. macOS/Linux
+- **Clipboard capture is event-driven on Windows and polling elsewhere.** History
+  has a split search/preview UI. Windows uses a message-only clipboard listener
+  with a 700 ms fallback poll; macOS/Linux have no platform event stream.
+  Windows captures and restores original PNG, CF_DIB and CF_DIBV5 image data
+  within the history quota; only previews are downscaled. Snipping Tool can flush
+  ownership before observation, so a short-lived overlay hint may attribute the
+  image, and identical ownerless repeats are reconciled by payload. macOS/Linux
   image capture and copy are unsupported. Automatic image insertion is not implemented;
   file-list insertion is also unsupported. Link rows are detected from an `http(s)://` first
   line; copying a new link prefetches it, and selecting one also fetches

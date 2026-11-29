@@ -74,8 +74,9 @@ Inline commands avoid a half-built multi-field editor:
   `feature.snippet` / `feature.script` generic namespaces with compare-and-swap
   updates. Corrupt or duplicate records are skipped and reported.
 - Clipboard history is sealed through the vault in
-  `<data-dir>/clipboard-history`. A UI-thread timer polls every 700 ms while the
-  launcher runs (never in fixture/smoke runs). `pause` and `private` are stored
+  `<data-dir>/clipboard-history`. Windows opens a message-only clipboard
+  listener and keeps a 700 ms fallback poll while the launcher runs (never in
+  fixture/smoke runs); macOS/Linux use the poll only. `pause` and `private` are stored
   in revisioned settings and re-applied before the first poll, so a restart
   cannot capture the clipboard item that was copied while private mode was on.
   Private mode replaces the provider snapshot with the management command only,
@@ -161,9 +162,11 @@ generic feature list:
   all fetched strings as untrusted display text. Results are cached in memory
   for the session only.
 - Image: Windows seals the original registered PNG, CF_DIB, or CF_DIBV5
-  representation with its original dimensions. Snipping Tool captures that
-  arrive through a system broker are attributed to `Microsoft.ScreenSketch`
-  using the clipboard package family name. Only the fitted preview is resized
+  representation with its original dimensions. Snipping Tool usually appears
+  as the clipboard owner; when Windows flushes the offer first, a bounded
+  foreground-overlay hint attributes the next ownerless image to Snipping Tool.
+  An identical ownerless flush of the same bytes is folded into the existing
+  row instead of adding a duplicate. Only the fitted preview is resized
   (at most 1280 px on its longest side). A background worker opens and
   decodes the original, prewarming three recent images and keeping up to six
   thumbnails in memory. Copy and Enter restore the stored representation via Win32.

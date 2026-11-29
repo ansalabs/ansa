@@ -2074,10 +2074,59 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
                 native_host::install_summon(cx, handle);
             }
 
-            // Poll the native clipboard on a bounded UI-thread timer. The
-            // service is not Send, so it stays owned by the launcher; each poll
-            // is a short native read and never runs on the render path. Fixture
-            // and smoke runs must not read or capture the real clipboard.
+            // Windows clipboard updates also wake an immediate poll. This is
+            // required for attribution: Snipping Tool can flush its offer to an
+            // ownerless system object before a 700 ms poll runs.
+            #[cfg(windows)]
+            if !fixture_run && let Ok(watcher) = ansa_clipboard::ClipboardWatcher::start() {
+                let events = watcher.receiver();
+                let event_handle = handle;
+                cx.spawn(async move |cx| {
+                    let _watcher = watcher;
+                    while events.recv().await.is_ok() {
+                        if event_handle
+                            .update(cx, |this, _window, cx| {
+                                this.ensure_local_services();
+                                this.poll_clipboard(cx);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            // Sample the foreground window so a Snipping Tool overlay can
+            // attribute the ownerless image it publishes after capture.
+            #[cfg(windows)]
+            if !fixture_run {
+                let focus_handle = handle;
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(250))
+                            .await;
+                        if focus_handle
+                            .update(cx, |this, _window, _cx| {
+                                this.ensure_local_services();
+                                this.note_screenshot_tool_foreground();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            // Poll the native clipboard on a bounded UI-thread timer as a
+            // fallback. The service is not Send, so it stays owned by the
+            // launcher; each poll is a short native read and never runs on the
+            // render path. Fixture and smoke runs must not read or capture the
+            // real clipboard.
             if !fixture_run {
                 let poll_handle = handle;
                 cx.spawn(async move |cx| {

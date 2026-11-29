@@ -87,7 +87,7 @@ use crate::filter::{
 use crate::lock::StoreLock;
 use crate::model::{
     ABSOLUTE_MAX_ITEMS, CapturePolicy, ClipboardHistory, ClipboardItem, HistoryError, ItemDraft,
-    ItemSummary, SourceConfidence,
+    ItemSummary, SourceApp, SourceConfidence,
 };
 
 const METADATA_FILE: &str = "history.json";
@@ -681,6 +681,8 @@ pub struct ClipboardStore {
     last_memory_sequence: u64,
     expected_replay: Option<(u64, std::time::Instant)>,
     replay_sequence: u64,
+    /// Attribution inferred from external state, used only for the next image.
+    pending_source: Option<(SourceApp, u64)>,
 }
 
 impl fmt::Debug for ClipboardStore {
@@ -738,6 +740,7 @@ impl ClipboardStore {
             last_memory_sequence: 0,
             expected_replay: None,
             replay_sequence: 0,
+            pending_source: None,
         }
     }
 
@@ -801,6 +804,7 @@ impl ClipboardStore {
             last_memory_sequence: 0,
             expected_replay: None,
             replay_sequence: 0,
+            pending_source: None,
         };
         if legacy {
             store.migrate_legacy()?;
@@ -985,10 +989,22 @@ impl ClipboardStore {
     /// evicted for this budget.
     pub fn capture(
         &mut self,
-        snapshot: ClipboardSnapshot,
+        mut snapshot: ClipboardSnapshot,
         now: u64,
     ) -> Result<CaptureReport, ClipboardError> {
         self.sync_lock();
+
+        let mut inferred_source = false;
+        if snapshot.format() == crate::ClipboardFormat::Image {
+            if snapshot.source.is_none()
+                && let Some((source, until)) = self.pending_source.clone()
+                && now <= until
+            {
+                snapshot = snapshot.with_source(source, SourceConfidence::Probable);
+                inferred_source = true;
+            }
+            self.pending_source = None;
+        }
 
         if let FilterOutcome::Reject(rejection) =
             evaluate(&snapshot, self.history.policy(), self.capture_gate())
@@ -1047,6 +1063,57 @@ impl ClipboardStore {
             confidence,
             summary,
         };
+        // Windows may publish the same physical image twice: once with the
+        // producing process as owner and once as an ownerless flushed object.
+        // Reconcile identical bytes instead of adding a second row. This path is
+        // image-only and bounded to recent rows so a duplicate text capture
+        // never decrypts unrelated metadata.
+        if draft.format == crate::ClipboardFormat::Image
+            && let Some(existing) = self.identical_copy(&draft, &plaintext, now)
+        {
+            let new_known = draft
+                .source
+                .as_ref()
+                .filter(|_| draft.confidence != SourceConfidence::Unknown);
+            let old_known = existing.source.as_ref();
+            let merge = if inferred_source {
+                // An inferred owner is a hint, not a second copy: fold an
+                // identical observation into the existing row.
+                true
+            } else {
+                match (old_known, new_known) {
+                    // A same-source genuine copy is handled below so it
+                    // increments the source copy count. Different sources stay
+                    // separate.
+                    (Some(_), Some(_)) => false,
+                    (Some(_), None) => now.saturating_sub(existing.captured_at) <= 10,
+                    (None, Some(_)) => true,
+                    (None, None) => false,
+                }
+            };
+            if merge {
+                let (source, confidence) = if inferred_source && existing.source.is_some() {
+                    (existing.source.clone(), existing.confidence)
+                } else if new_known.is_some() {
+                    (draft.source.clone(), draft.confidence)
+                } else {
+                    (existing.source.clone(), existing.confidence)
+                };
+                wipe_bytes(&mut plaintext);
+                let item = candidate.reconcile_copy(existing.id, source, confidence, sequence)?;
+                let evicted = candidate.prune_expired(now);
+                self.persist_history(&candidate)?;
+                self.history = candidate;
+                if !self.is_persistent() {
+                    self.last_memory_sequence = sequence;
+                }
+                self.delete_evicted_payloads(&evicted);
+                return Ok(CaptureReport::Stored(CaptureRecord {
+                    item,
+                    evicted: evicted.into_iter().map(|item| item.id).collect(),
+                }));
+            }
+        }
         if let Some(id) = self.same_source_copy(&draft, &plaintext) {
             wipe_bytes(&mut plaintext);
             let item = candidate.record_copy(id, now, Some(sequence))?;
@@ -1248,6 +1315,30 @@ impl ClipboardStore {
             item: inserted.item,
             evicted: evicted.into_iter().map(|item| item.id).collect(),
         }))
+    }
+
+    fn identical_copy(&self, draft: &ItemDraft, payload: &[u8], now: u64) -> Option<ClipboardItem> {
+        let matches = || {
+            self.items()
+                .iter()
+                .filter(|item| {
+                    now.saturating_sub(item.captured_at) <= 10
+                        && item.format == draft.format
+                        && item.bytes == draft.bytes
+                        && item.summary == draft.summary
+                })
+                .filter_map(|item| {
+                    let mut original = self.backend.open(&self.alias_for(item.id)).ok()?;
+                    let equal = original == payload;
+                    wipe_bytes(&mut original);
+                    equal.then(|| item.clone())
+                })
+        };
+        // Prefer a known source when an ownerless flush follows it. Items are
+        // newest-first, so this picks the most recent attributed match.
+        matches()
+            .find(|item| item.source.is_some())
+            .or_else(|| matches().next())
     }
 
     fn same_source_copy(&self, draft: &ItemDraft, payload: &[u8]) -> Option<u64> {
@@ -1503,6 +1594,15 @@ impl ClipboardStore {
         Ok(evicted.into_iter().map(|item| item.id).collect())
     }
 
+    /// Attribute the next ownerless image to `source` until `until`.
+    ///
+    /// Snipping Tool's capture overlay is foreground while the region is
+    /// selected, but Windows can clear clipboard ownership before the image is
+    /// observed. The overlay check is a bounded heuristic, not proof.
+    pub fn expect_source(&mut self, source: SourceApp, until: u64) {
+        self.pending_source = Some((source, until));
+    }
+
     /// Update only the metadata after a successful copy from history.
     pub fn record_copy(&mut self, id: u64, now: u64) -> Result<u64, ClipboardError> {
         self.validate_unlocked()?;
@@ -1607,6 +1707,7 @@ impl ClipboardStore {
         self.previews.clear();
         self.expected_replay = None;
         self.replay_sequence = 0;
+        self.pending_source = None;
         if !self.is_persistent() {
             self.history.clear();
             self.manifest.aliases.clear();
@@ -2348,6 +2449,110 @@ mod tests {
         );
         let metadata = fs::read_to_string(dir.path().join("history.json")).unwrap();
         assert!(!metadata.contains("C:\\\\Editor"));
+    }
+
+    #[test]
+    fn ownerless_flush_reuses_the_attributed_image_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _backend) = open_store(dir.path(), CapturePolicy::default());
+        let snipping = crate::SourceApp::new("Microsoft.ScreenSketch_8wekyb3d8bbwe").unwrap();
+        let image = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+        let attributed = ClipboardSnapshot::image_data(1, image.clone(), 320, 200)
+            .with_source(snipping.clone(), SourceConfidence::Probable);
+        assert!(store.capture(attributed, 10).unwrap().is_stored());
+        let id = store.items()[0].id;
+
+        // Snipping Tool flushes the same pixels to an ownerless object after
+        // the first reader opens the offer.
+        assert!(
+            store
+                .capture(ClipboardSnapshot::image_data(2, image, 320, 200), 11)
+                .unwrap()
+                .is_stored()
+        );
+        assert_eq!(store.items().len(), 1);
+        assert_eq!(store.items()[0].id, id);
+        assert_eq!(store.items()[0].copy_count, 1);
+        assert_eq!(store.items()[0].last_copied_at, Some(10));
+        assert_eq!(store.items()[0].sequence, 2);
+        assert!(
+            store.items()[0]
+                .source
+                .as_ref()
+                .unwrap()
+                .same_application(&snipping)
+        );
+    }
+
+    #[test]
+    fn late_attribution_upgrades_an_ownerless_image_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _backend) = open_store(dir.path(), CapturePolicy::default());
+        let image = vec![0x89, b'P', b'N', b'G', 9, 8, 7];
+        assert!(
+            store
+                .capture(
+                    ClipboardSnapshot::image_data(1, image.clone(), 300, 200),
+                    10
+                )
+                .unwrap()
+                .is_stored()
+        );
+        let snipping = crate::SourceApp::new("SnippingTool").unwrap();
+        assert!(
+            store
+                .capture(
+                    ClipboardSnapshot::image_data(2, image, 300, 200)
+                        .with_source(snipping.clone(), SourceConfidence::Probable),
+                    11,
+                )
+                .unwrap()
+                .is_stored()
+        );
+        assert_eq!(store.items().len(), 1);
+        assert_eq!(store.items()[0].copy_count, 1);
+        assert!(
+            store.items()[0]
+                .source
+                .as_ref()
+                .unwrap()
+                .same_application(&snipping)
+        );
+    }
+
+    #[test]
+    fn screenshot_hint_folds_an_ownerless_flush_without_counting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _backend) = open_store(dir.path(), CapturePolicy::default());
+        let snipping = crate::SourceApp::new("Microsoft.ScreenSketch_8wekyb3d8bbwe").unwrap();
+        let image = vec![0x89, b'P', b'N', b'G', 4, 5, 6];
+        assert!(
+            store
+                .capture(
+                    ClipboardSnapshot::image_data(1, image.clone(), 280, 180)
+                        .with_source(snipping.clone(), SourceConfidence::Probable),
+                    10,
+                )
+                .unwrap()
+                .is_stored()
+        );
+        store.expect_source(snipping.clone(), 20);
+        assert!(
+            store
+                .capture(ClipboardSnapshot::image_data(2, image, 280, 180), 11)
+                .unwrap()
+                .is_stored()
+        );
+        assert_eq!(store.items().len(), 1);
+        assert_eq!(store.items()[0].copy_count, 1);
+        assert_eq!(store.items()[0].last_copied_at, Some(10));
+        assert!(
+            store.items()[0]
+                .source
+                .as_ref()
+                .unwrap()
+                .same_application(&snipping)
+        );
     }
 
     /// Test backend that reports no encoded budget at open and enables one

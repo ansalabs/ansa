@@ -537,6 +537,22 @@ impl crate::Launcher {
         self.local.windows = list_windows().unwrap_or_default();
     }
 
+    /// Records that Snipping Tool's capture overlay is foreground.
+    ///
+    /// Windows can clear clipboard ownership before the image is observed, so
+    /// this bounded hint lets the next ownerless image keep the Snipping Tool
+    /// identity. It is not proof and expires quickly.
+    #[cfg(windows)]
+    pub(crate) fn note_screenshot_tool_foreground(&mut self) {
+        if ansa_clipboard::foreground_is_snipping_tool()
+            && let Some(service) = self.local.clipboard.as_mut()
+        {
+            service
+                .store_mut()
+                .expect_source(ansa_clipboard::snipping_tool_source(), unix_now() + 15);
+        }
+    }
+
     /// Polls the native clipboard and refreshes the history surface when a new
     /// item is stored. Called from a UI-thread timer, never from render.
     pub(crate) fn poll_clipboard(&mut self, cx: &mut Context<Self>) {

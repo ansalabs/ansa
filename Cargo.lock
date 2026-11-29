@@ -124,6 +124,7 @@ name = "ansa-clipboard"
 version = "0.1.0"
 dependencies = [
  "ansa-vault",
+ "async-channel 2.5.0",
  "image",
  "objc2",
  "objc2-app-kit",

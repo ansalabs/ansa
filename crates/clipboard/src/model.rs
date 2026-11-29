@@ -808,6 +808,32 @@ impl ClipboardHistory {
         Ok(item)
     }
 
+    /// Fold a later observation of the same bytes into an existing row.
+    ///
+    /// Windows can publish an ownerless copy after a reader opens a
+    /// cross-process offer (for example Windows Snipping Tool). That is the
+    /// same physical copy, so it must not add a second row or increment the
+    /// source copy count.
+    pub(crate) fn reconcile_copy(
+        &mut self,
+        id: u64,
+        source: Option<SourceApp>,
+        confidence: SourceConfidence,
+        sequence: u64,
+    ) -> Result<ClipboardItem, HistoryError> {
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or(HistoryError::InvalidItem("item no longer exists"))?;
+        if source.is_some() {
+            item.source = source;
+            item.confidence = confidence;
+        }
+        item.sequence = sequence;
+        Ok(item.clone())
+    }
+
     /// Pin or unpin an item. Returns `false` when the id is unknown.
     pub fn set_pinned(&mut self, id: u64, pinned: bool) -> bool {
         let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {

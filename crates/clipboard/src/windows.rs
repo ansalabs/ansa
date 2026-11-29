@@ -9,8 +9,8 @@
 //! * the producer exclusion markers `CanIncludeInClipboardHistory`,
 //!   `CanUploadToCloudClipboard`, `Clipboard Viewer Ignore` and
 //!   `ExcludeClipboardContentFromMonitorProcessing`;
-//! * the best-effort clipboard owner process, with a Snipping Tool package
-//!   metadata fallback for images published through a system broker.
+//! * the best-effort clipboard owner process. A bounded Snipping Tool overlay
+//!   hint covers offers Windows flushes before ownership can be read.
 //!
 //! Reading never writes or clears the clipboard. `OpenClipboard` is retried a bounded number of
 //! times and a scoped guard calls `CloseClipboard` on every path, including
@@ -28,7 +28,9 @@
 //! The owner window's process is a hint, not proof of who copied the content.
 //! The adapter reports [`SourceConfidence::Probable`] when it can read the
 //! process image stem and never invents a name. When attribution fails the
-//! field is `None` and confidence is `Unknown`.
+//! field is `None` and confidence is `Unknown`. Snipping Tool may flush the
+//! offer to an ownerless system object; a bounded foreground-overlay hint and
+//! payload reconciliation keep that screenshot as one attributed row.
 //!
 //! ## Marker policy
 //!
@@ -116,10 +118,232 @@ pub fn clipboard_source_icon(app: &crate::SourceApp) -> Option<String> {
     imp::source_icon(app)
 }
 
+const SNIPPING_PACKAGE: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe";
+
 /// Whether a clipboard source is Windows Snipping Tool or its capture host.
 #[cfg(windows)]
 pub fn is_snipping_tool_source(app: &crate::SourceApp) -> bool {
     imp::is_snipping_source(app.name())
+}
+
+/// The source identity used for a Snipping Tool screenshot.
+#[cfg(windows)]
+#[must_use]
+pub fn snipping_tool_source() -> crate::SourceApp {
+    crate::SourceApp::new(SNIPPING_PACKAGE).expect("valid Snipping Tool package family")
+}
+
+/// Whether Snipping Tool's capture overlay currently has focus.
+///
+/// The overlay stays foreground while the user selects a region, so this is a
+/// reliable precursor to an ownerless screenshot offer. Windows may flush the
+/// clipboard owner immediately, which makes process ownership unavailable by
+/// the time the image is captured.
+#[cfg(windows)]
+#[must_use]
+pub fn foreground_is_snipping_tool() -> bool {
+    imp::foreground_is_snipping_tool()
+}
+
+/// Low-latency clipboard change notifications.
+///
+/// A 700 ms poll can miss the brief interval in which Windows still reports
+/// Snipping Tool as the clipboard owner. Reading on `WM_CLIPBOARDUPDATE`
+/// captures that attribution before the offer is flushed to an ownerless
+/// system object.
+#[cfg(windows)]
+pub struct ClipboardWatcher {
+    receiver: async_channel::Receiver<()>,
+    window: isize,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+static WATCHER_SENDER: std::sync::Mutex<Option<async_channel::Sender<()>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+impl ClipboardWatcher {
+    /// Start the listener thread. The caller must keep this value alive.
+    pub fn start() -> Result<Self, String> {
+        let (sender, receiver) = async_channel::bounded(1);
+        if let Ok(mut slot) = WATCHER_SENDER.lock() {
+            *slot = Some(sender);
+        }
+        let (ready_sender, ready_receiver) = std::sync::mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("ansa-clipboard-watcher".to_owned())
+            .spawn(move || match create_watcher_window() {
+                Ok(window) => {
+                    let _ = ready_sender.send(Ok(window.0 as isize));
+                    run_watcher_loop();
+                }
+                Err(error) => {
+                    let _ = ready_sender.send(Err(error));
+                }
+            })
+            .map_err(|error| format!("start clipboard watcher: {error}"))?;
+        let window = ready_receiver
+            .recv()
+            .map_err(|_| "clipboard watcher stopped during startup".to_owned())??;
+        Ok(Self {
+            receiver,
+            window,
+            thread: Some(thread),
+        })
+    }
+
+    /// A coalescing stream of clipboard-change signals.
+    #[must_use]
+    pub fn receiver(&self) -> async_channel::Receiver<()> {
+        self.receiver.clone()
+    }
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for ClipboardWatcher {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClipboardWatcher")
+            .field("window", &self.window)
+            .field("running", &self.thread.is_some())
+            .finish()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ClipboardWatcher {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+        // SAFETY: the handle came from CreateWindowExW on the watcher thread.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(self.window as *mut std::ffi::c_void)),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        if let Ok(mut slot) = WATCHER_SENDER.lock() {
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn watcher_class_name() -> Vec<u16> {
+    "AnsaClipboardWatcherClass\0".encode_utf16().collect()
+}
+
+#[cfg(windows)]
+fn create_watcher_window() -> Result<windows::Win32::Foundation::HWND, String> {
+    use windows::Win32::System::DataExchange::AddClipboardFormatListener;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, HWND_MESSAGE, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+    };
+    use windows::core::PCWSTR;
+
+    let class_name = watcher_class_name();
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(watcher_proc),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: `class` and its class-name buffer outlive the call.
+    if unsafe { RegisterClassW(&class) } == 0 {
+        return Err(format!(
+            "RegisterClassW: {}",
+            windows::core::Error::from_win32()
+        ));
+    }
+    // SAFETY: the class is registered and the name is NUL-terminated.
+    let window = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+    }
+    .map_err(|error| format!("CreateWindowExW: {error}"))?;
+    if let Err(error) = unsafe { AddClipboardFormatListener(window) } {
+        // SAFETY: the window is live and owned by this thread.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(window);
+        }
+        return Err(format!("AddClipboardFormatListener: {error}"));
+    }
+    Ok(window)
+}
+
+#[cfg(windows)]
+fn run_watcher_loop() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+    };
+
+    let mut message = MSG::default();
+    loop {
+        // SAFETY: the message buffer is valid and this thread owns the window.
+        let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
+        if result.0 <= 0 {
+            break;
+        }
+        // SAFETY: `message` was filled by GetMessageW.
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn watcher_proc(
+    window: windows::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, DestroyWindow, PostQuitMessage, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY,
+    };
+
+    match message {
+        WM_CLIPBOARDUPDATE => {
+            if let Ok(slot) = WATCHER_SENDER.lock()
+                && let Some(sender) = slot.as_ref()
+            {
+                let _ = sender.try_send(());
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // SAFETY: the message loop owns this window.
+            let _ = unsafe { DestroyWindow(window) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            // SAFETY: ends the message loop for this thread.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        // SAFETY: forwards an unhandled message for a live window.
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -192,7 +416,7 @@ mod imp {
     const DRAG_QUERY_FILE_COUNT: u32 = u32::MAX;
     static SOURCE_ICONS: Mutex<VecDeque<(SourceApp, String)>> = Mutex::new(VecDeque::new());
     static SNIPPING_ICON: OnceLock<Option<String>> = OnceLock::new();
-    const SNIPPING_PACKAGE: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe";
+    use super::SNIPPING_PACKAGE;
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -206,6 +430,7 @@ mod imp {
         fn EmptyClipboard() -> i32;
         fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
         fn GetClipboardOwner() -> *mut c_void;
+        fn GetForegroundWindow() -> *mut c_void;
         fn GetWindowThreadProcessId(window: *mut c_void, process_id: *mut u32) -> u32;
     }
 
@@ -334,18 +559,9 @@ mod imp {
         };
 
         // Close the clipboard before constructing the result so no handle
-        // escapes this function. The snapshot keeps the sequence observed while
-        // it was open; a separate observation guards the package-metadata query.
-        let reopened_sequence = self::sequence();
+        // escapes this function.
         drop(guard);
 
-        let attribution = if matches!(content, SnapshotContent::ImageData { .. })
-            && is_snipping_image(attribution.as_ref().map(|(app, _)| app), reopened_sequence)
-        {
-            SourceApp::new(SNIPPING_PACKAGE).map(|app| (app, SourceConfidence::Probable))
-        } else {
-            attribution
-        };
         let mut snapshot = ClipboardSnapshot {
             sequence,
             content,
@@ -736,15 +952,42 @@ mod imp {
     }
 
     fn attribution() -> Option<(SourceApp, SourceConfidence)> {
-        // SAFETY: GetClipboardOwner takes no arguments; the clipboard is open.
+        // SAFETY: GetClipboardOwner takes no arguments.
         let owner = unsafe { GetClipboardOwner() };
-        if owner.is_null() {
+        process_source(owner)
+    }
+
+    pub(super) fn foreground_is_snipping_tool() -> bool {
+        use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+        static LAST_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+        static LAST_WAS_SNIPPING: AtomicBool = AtomicBool::new(false);
+
+        // SAFETY: GetForegroundWindow has no preconditions.
+        let foreground = unsafe { GetForegroundWindow() } as isize;
+        if foreground == 0 {
+            LAST_FOREGROUND.store(0, Ordering::Relaxed);
+            LAST_WAS_SNIPPING.store(false, Ordering::Relaxed);
+            return false;
+        }
+        if foreground == LAST_FOREGROUND.load(Ordering::Relaxed) {
+            return LAST_WAS_SNIPPING.load(Ordering::Relaxed);
+        }
+        let is_snipping = process_source(foreground as *mut c_void)
+            .is_some_and(|(app, _)| is_snipping_source(app.name()));
+        LAST_FOREGROUND.store(foreground, Ordering::Relaxed);
+        LAST_WAS_SNIPPING.store(is_snipping, Ordering::Relaxed);
+        is_snipping
+    }
+
+    fn process_source(window: *mut c_void) -> Option<(SourceApp, SourceConfidence)> {
+        if window.is_null() {
             return None;
         }
         let mut process_id = 0u32;
-        // SAFETY: `owner` is a live window handle observed above and the
+        // SAFETY: `window` is a live handle observed above and the
         // out-parameter points to a live local.
-        unsafe { GetWindowThreadProcessId(owner, &mut process_id) };
+        unsafe { GetWindowThreadProcessId(window, &mut process_id) };
         if process_id == 0 {
             return None;
         }
@@ -804,59 +1047,6 @@ mod imp {
         ]
         .iter()
         .any(|source| name.eq_ignore_ascii_case(source))
-    }
-
-    fn is_snipping_image(owner: Option<&SourceApp>, observed_sequence: u64) -> bool {
-        if owner.is_some_and(|app| is_snipping_source(app.name())) {
-            return true;
-        }
-        // OLE may flush the Snipping Tool data object through a system host.
-        // Query WinRT metadata only for ownerless or broker-owned offers.
-        let is_concrete_app = owner.is_some_and(|app| {
-            ![
-                "explorer",
-                "RuntimeBroker",
-                "dllhost",
-                "svchost",
-                "ApplicationFrameHost",
-                "ShellExperienceHost",
-                "CapturePicker",
-            ]
-            .iter()
-            .any(|broker| app.name().eq_ignore_ascii_case(broker))
-        });
-        if is_concrete_app || observed_sequence == 0 || sequence() != observed_sequence {
-            return false;
-        }
-        let is_snip = winrt_snipping_source();
-        is_snip && sequence() == observed_sequence
-    }
-
-    fn winrt_snipping_source() -> bool {
-        use windows::ApplicationModel::DataTransfer::Clipboard;
-        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
-
-        // SAFETY: initialization is thread-local. Only balance it on success;
-        // an existing incompatible apartment can still make the query. MTA is
-        // used so a worker thread does not need a message pump for the call.
-        let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
-        let is_snip = Clipboard::GetContent()
-            .and_then(|content| content.Properties())
-            .is_ok_and(|properties| {
-                let family = properties.PackageFamilyName().unwrap_or_default();
-                family
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(SNIPPING_PACKAGE)
-                    || (family.is_empty()
-                        && properties.ApplicationName().is_ok_and(|name| {
-                            name.to_string_lossy().eq_ignore_ascii_case("Snipping Tool")
-                        }))
-            });
-        if initialized {
-            // SAFETY: balances the successful RoInitialize on this thread.
-            unsafe { RoUninitialize() };
-        }
-        is_snip
     }
 
     pub(super) fn installed_snipping_icon() -> Option<String> {
@@ -1062,5 +1252,33 @@ mod tests {
         let bitmap = imp::png_as_dib_v5(&padded[..original_len]).expect("bitmap fallback");
         let decoded = crate::ImageEncoding::DibV5.decode(&bitmap).unwrap();
         assert_eq!(decoded.into_rgba8(), rgba);
+    }
+}
+
+#[cfg(all(windows, test))]
+mod clipboard_probe {
+    #[test]
+    #[ignore = "diagnostic: reads the current clipboard snapshot"]
+    fn print_clipboard_snapshot() {
+        match super::read_clipboard_snapshot(None) {
+            Ok(snapshot) => println!("{snapshot:?}"),
+            Err(error) => println!("error: {error}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "diagnostic: requires an interactive Windows session"]
+    fn clipboard_watcher_delivers_an_update() {
+        let watcher = super::ClipboardWatcher::start().expect("watcher start");
+        let receiver = watcher.receiver();
+        super::imp::write_text(std::ptr::null_mut(), "watcher probe").expect("write");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if receiver.try_recv().is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("no clipboard update delivered");
     }
 }

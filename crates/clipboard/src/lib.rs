@@ -125,11 +125,12 @@ pub use store::{
     CaptureRecord, CaptureReport, ClipboardStore, DecryptedItem, SealBackend, StoreState,
     VaultBackend,
 };
+#[cfg(windows)]
+pub use windows::{
+    ClipboardWatcher, clipboard_source_icon, foreground_is_snipping_tool, is_snipping_tool_source,
+    snipping_tool_source, write_clipboard_image, write_clipboard_text,
+};
 pub use windows::{
     MAX_FILES, MAX_HDROP_UNITS, MAX_OPEN_ATTEMPTS, MAX_PATH_UNITS, MAX_TEXT_BYTES,
     OPEN_RETRY_DELAY_MS,
-};
-#[cfg(windows)]
-pub use windows::{
-    clipboard_source_icon, is_snipping_tool_source, write_clipboard_image, write_clipboard_text,
 };

@@ -519,8 +519,9 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
   (no text/file type). Verify a centered, uncropped preview, the original
   `Image (W×H)` dimensions, and matching pixels after Copy and manual paste.
   For a registered PNG offer, compare the original PNG bytes after Copy.
-  Then take a screenshot with Snipping Tool and verify the Source row shows
-  `Snipping Tool` with its icon rather than an unknown/ownerless app.
+  Then take two screenshots with Snipping Tool in one session, one including the
+  launcher and one outside it. Each must add exactly one row attributed to
+  `Snipping Tool` with Times copied = 1; no ownerless duplicate row may appear.
   On macOS/X11/Wayland use a synthetic image-only offer and
   verify the explicit unsupported reason and zero new payloads. **Unavailable:**
   use a real Wayland desktop where neither protocol is exposed to the client,
@@ -562,8 +563,9 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
 - Source attribution is a hint: X11 `_NET_WM_PID` can be spoofed or stale and
   the executable basename can be missing; Wayland is always Unknown; macOS
   reports the frontmost bundle ID, which may not be the copying application.
-  Windows uses the clipboard owner process, with a WinRT package-family-name
-  fallback for Snipping Tool images flushed through a system broker; an
+  Windows uses the clipboard owner process. Because Snipping Tool can flush its
+  offer to an ownerless system object, a bounded overlay-foreground hint may
+  attribute the next image; identical repeats are reconciled by payload. An
   undecidable owner is shown as a generic window icon. Content scanning never
   depends on attribution.
 - X11 ownership can change without an XFixes ownership transition only if an
