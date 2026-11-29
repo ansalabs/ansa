@@ -172,9 +172,15 @@ impl SnippetMode {
     /// Replaces the backing rows after a create/update/delete, keeping the
     /// current query and clamping the selection.
     pub(crate) fn refresh(&mut self, rows: Vec<SnippetRow>) {
+        let selected_id = self.selected_row().map(|row| row.id.clone());
         self.all = rows;
         sort_rows(&mut self.all);
         self.rows = filtered_rows(&self.all, &self.query);
+        if let Some(id) = selected_id
+            && let Some(index) = self.rows.iter().position(|row| row.id == id)
+        {
+            self.selected = index;
+        }
         self.clamp_selection();
         self.status = format!("{} snippet(s) available", self.all.len());
     }
@@ -315,6 +321,11 @@ impl SnippetMode {
     /// Truthful one-line status for the shell footer.
     pub(crate) fn status(&self) -> &str {
         &self.status
+    }
+
+    /// Replace the shell-supplied status line.
+    pub(crate) fn set_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
     }
 
     fn take_selected(&mut self) -> Option<SnippetRow> {

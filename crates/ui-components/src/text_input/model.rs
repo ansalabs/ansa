@@ -86,6 +86,22 @@ impl TextModel {
         &self.content
     }
 
+    /// Replace the whole document programmatically and discard edit history.
+    ///
+    /// Used when a form preloads an existing record. The value is bounded like
+    /// any edit and always leaves the cursor at the end.
+    pub(crate) fn set_content(&mut self, value: &str) {
+        self.content = value.chars().take(MAX_TEXT_SCALARS).collect();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.composition_origin = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.undo_bytes = 0;
+        self.redo_bytes = 0;
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.content.is_empty()
     }

@@ -113,6 +113,53 @@ impl ScriptService {
         }
     }
 
+    /// Creates a fully authored script, including keyword, working directory
+    /// and description.
+    #[allow(clippy::too_many_arguments)] // Mirrors the editable script fields.
+    pub fn create_with(
+        &mut self,
+        driver: &DailyDriver,
+        name: impl Into<String>,
+        keyword: Option<String>,
+        program: impl Into<String>,
+        args: Vec<String>,
+        cwd: Option<std::path::PathBuf>,
+        description: impl Into<String>,
+        now: u64,
+    ) -> Result<Script, AlphaError> {
+        let name = name.into();
+        let program = program.into();
+        let description = description.into();
+        let salt = format!(
+            "{name}\0{program}\0{}\0{}\0{description}",
+            args.join("\0"),
+            keyword.as_deref().unwrap_or_default()
+        );
+        let id = new_script_id(now, &salt);
+        let script = Script::new(id, name, program)
+            .and_then(|script| script.with_args(args))
+            .and_then(|script| match keyword {
+                Some(keyword) => script.with_keyword(keyword),
+                None => Ok(script),
+            })
+            .and_then(|script| match cwd {
+                Some(cwd) => script.with_cwd(cwd),
+                None => Ok(script),
+            })
+            .and_then(|script| script.with_description(description))
+            .map_err(script_error)?;
+        let local = script.id.as_str().to_owned();
+        let payload = script.to_payload_json().map_err(script_error)?;
+        match driver.create_feature_record(FeatureRecordKind::Script, &local, &payload) {
+            Ok(record) => {
+                self.revisions.insert(local, record.revision);
+                self.library.insert(script.clone()).map_err(script_error)?;
+                Ok(script)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Replaces a stored script.
     pub fn update(&mut self, driver: &DailyDriver, script: Script) -> Result<Script, AlphaError> {
         script.validate().map_err(script_error)?;
@@ -210,6 +257,32 @@ mod tests {
                 .library()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn authored_scripts_keep_keyword_directory_and_description() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let driver = DailyDriver::open_storage_only(directory.path()).expect("open driver");
+        let mut service = ScriptService::load(&driver).expect("load");
+        let script = service
+            .create_with(
+                &driver,
+                "Build",
+                Some("bp".into()),
+                "cargo",
+                vec!["build".into(), "--workspace".into()],
+                Some(directory.path().to_path_buf()),
+                "Build every crate\nand report errors.",
+                1,
+            )
+            .expect("create");
+        let reloaded = ScriptService::load(&driver).expect("reload");
+        let stored = reloaded.library().get(&script.id).expect("stored");
+        assert_eq!(stored.name, "Build");
+        assert_eq!(stored.keyword.as_deref(), Some("bp"));
+        assert_eq!(stored.args, ["build", "--workspace"]);
+        assert_eq!(stored.cwd.as_deref(), Some(directory.path()));
+        assert!(stored.description.contains("report errors"));
     }
 
     #[test]

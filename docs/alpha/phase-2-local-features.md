@@ -87,12 +87,39 @@ Inline commands avoid a half-built multi-field editor:
   and says “paste manually”. `Inserted` is never claimed without destination
   evidence.
 
+## Snippets and Scripts surfaces (29 November)
+
+Both features now use a Raycast-style split surface instead of the generic
+feature list:
+
+- Left pane: searchable rows with icon, name, keyword and a one-line preview
+  (snippets) or command/description and a RUNNING marker (scripts).
+- Right pane: snippet body, keyword, tags, character/line counts and insertion
+  hints; or script command, description, working directory, run state, exit code
+  and a bounded monochrome console with stderr/error colours.
+- Footer: `Insert ↵` / `Run ↵` and `Actions Ctrl+K`, plus truthful status text.
+- Actions: Insert/Copy/Edit/Duplicate/New/New from Clipboard/Delete for
+  snippets; Run/Cancel/Edit/Duplicate/New/Clear Output/Delete for scripts.
+- Editors: multi-field forms with Tab/Shift+Tab navigation, Enter to save, Esc to
+  cancel, inline validation, and blank or prefilled states for create, edit and
+  duplicate. Scripts keep keyword, arguments, working directory and description.
+- Snippet creation/insertion uses the existing placeholder expansion and
+  copy-first insertion transaction. Script runs use the existing supervised
+  runner and stream stdout/stderr into the right pane; Enter cancels an active
+  run.
+- Snippet bodies use `\n` escapes in the single-line form field and render real
+  line breaks in the preview. Script arguments support quotes and backslash
+  escapes without invoking a shell.
+- Raycast parity not claimed: keyword expansion in other applications, tag
+  autocomplete, script environment editing/filesystem script folders and
+  unbounded console history are not implemented.
+
 ## Exit-criteria evidence
 
 | Criterion | Evidence | Honest limit |
 |---|---|---|
 | Copy text → history → search → paste/copy fallback | `ClipboardService` tests (capture, bounds, lock/private gating, copy-only/insertion transaction), provider tests and a 54-stage interaction smoke that opens the clipboard mode. | A real `Ctrl+C` → poll → real paste into another application was not executed as an automated acceptance run. Capture is polling, not an OS listener. Destination evidence is unavailable, so automatic insertion reports `Unverified`. |
-| Create snippet → placeholders resolve → copy/insert | 20 `ansa-snippets` tests (CRUD, payloads, every placeholder, error-without-paste, fake `PasteTarget`), 3 alpha persistence tests, UI smoke with a projected snippet row. | The desktop uses inline `new … :: …` creation; there is no full multi-field editor. Real OS paste remains manual. |
+| Create snippet → placeholders resolve → copy/insert | 20 `ansa-snippets` tests (CRUD, payloads, every placeholder, error-without-paste, fake `PasteTarget`), 3 alpha persistence tests, UI smoke, and a live create/insert check. | The desktop has a split list/detail surface with a four-field editor. Bodies are entered in a single-line field using `\n` escapes. Real OS paste remains manual. |
 | Run script → output streams → cancel kills process tree | 17 `ansa-scripts` tests, including a real `cmd` stdout/stderr run, bounded/truncation behavior, and a real PowerShell→`ping` cancellation that verifies both child and grandchild PIDs are gone. UI run/cancel and console wiring compile and are exercised by mode smoke; the runner uses a Windows Job Object with a reported `taskkill`/direct fallback. | The UI smoke does not execute a real script; runner tests do. The Unix process-group branch is compile-only on this host. Scripts are not sandboxed. |
 | Focus/snap/move on Windows, macOS, X11; Wayland unsupported | 66 `platform-api` tests (geometry, parsing, Wayland detection, X11 pure helpers), 144 `platform-windows` tests, and the ignored live Windows enumeration test passed. Windows actions verify post-action foreground/geometry. | macOS and X11 paths were cross-target compile-checked only; no live macOS/X11 window was manipulated. Wayland returns explicit unsupported before any X11 call. |
 
@@ -248,9 +275,11 @@ Four issues found in the first manual pass were fixed:
   `Unverified` unless the post-action read confirms it.
 - The explicit mode list is bounded and rendered without virtualization (200
   rows maximum). Large-history performance is not measured.
-- Inline creation is intentionally minimal: snippet bodies are single-line, and
-  script arguments are whitespace-split without quoting. A full editor is future
-  work.
+- Snippet bodies are edited in a single-line field using `\n` for line breaks;
+  the preview renders real newlines. Script arguments support single/double
+  quotes and backslash escapes, but there is no shell interpretation.
+- Script environment editing, keyword expansion outside Ansa, tag autocomplete
+  and bounded-to-unbounded console history are still future work.
 - Feature rows use generic command kinds; drag/drop, multi-select, rich
   previews, pinned-snippet ordering and script environment editing are not
   implemented.

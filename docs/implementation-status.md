@@ -162,8 +162,11 @@ records; clipboard history is vault-sealed and polled while the launcher runs.
 The clipboard surface is a split list/preview view with type filters, day
 groups and an Information panel; links are detected locally and fetch bounded
 preview metadata, while Windows text and image clipboard entries are stored.
-macOS/Linux image capture and image/file-list insertion remain unsupported. All
-text insertion uses the shared copy-first transaction.
+Snippets and scripts use Raycast-style split list/detail surfaces with action
+menus, create/edit/duplicate forms and a streamed script console. Keyword
+expansion in other applications and script environment editing are not
+implemented. macOS/Linux image capture and image/file-list insertion remain
+unsupported. All text insertion uses the shared copy-first transaction.
 
 - `cargo test --workspace --locked --offline --no-fail-fast` — every result line
   passed; focused counts include clipboard 113+2 ignored, snippets 20, scripts

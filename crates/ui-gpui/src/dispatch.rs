@@ -79,8 +79,16 @@ impl Launcher {
             self.copy_emoji(cx);
             return;
         }
+        if self.form_open() {
+            self.save_form(window, cx);
+            return;
+        }
         if self.clipboard_menu_open() {
             self.execute_clipboard_menu(window, cx);
+            return;
+        }
+        if self.feature_menu_open() {
+            self.execute_feature_menu(window, cx);
             return;
         }
         if self.local.mode.is_some() {

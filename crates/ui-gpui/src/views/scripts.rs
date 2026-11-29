@@ -38,6 +38,10 @@ pub(crate) struct ScriptRow {
     pub(crate) keyword: Option<String>,
     /// Program shown as the row subtitle.
     pub(crate) program: String,
+    /// Argument vector, shown in the detail pane.
+    pub(crate) args: Vec<String>,
+    /// Optional working directory.
+    pub(crate) cwd: Option<String>,
     /// Free-form description.
     pub(crate) description: String,
     /// Whether this row is the active run.
@@ -56,6 +60,8 @@ impl ScriptRow {
             name: name.into(),
             keyword: None,
             program: program.into(),
+            args: Vec::new(),
+            cwd: None,
             description: String::new(),
             running: false,
         }
@@ -285,6 +291,11 @@ impl ScriptsMode {
     /// Short status line.
     pub(crate) fn status(&self) -> &str {
         &self.status
+    }
+
+    /// Replace the shell-supplied status line.
+    pub(crate) fn set_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
     }
 
     /// Bounded console lines, oldest first.

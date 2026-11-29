@@ -40,7 +40,9 @@ mod input;
 mod launcher_view;
 mod link_preview;
 mod navigation;
+mod script_surface;
 mod shell;
+mod snippet_surface;
 mod views;
 mod visual;
 

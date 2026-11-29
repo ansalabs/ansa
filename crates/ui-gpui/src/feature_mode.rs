@@ -26,8 +26,9 @@ use ansa_platform_api::window::{WindowAction, WindowInfo, list_windows};
 use ansa_scripts::{RunId, ScriptEvent, ScriptId, ScriptLibrary, ScriptRunner};
 use ansa_snippets::{PlaceholderContext, SnippetId, SnippetLibrary, expand_placeholders};
 use ansa_storage::{SettingKey, SettingValue};
-use gpui::{ClipboardItem, Context, RenderImage, Window};
+use gpui::{ClipboardItem, Context, Focusable, RenderImage, Window};
 
+use crate::compat;
 use crate::views::clipboard::{
     ClipboardAction, ClipboardKind, ClipboardMode, ClipboardPreview, ClipboardRow, ClipboardStatus,
     ClipboardTypeFilter, ImagePreview, LinkPreview, LinkPreviewStatus,
@@ -55,6 +56,103 @@ pub(crate) enum ClipboardMenuAction {
     Private,
     CycleType,
     Refresh,
+}
+
+/// One action in the snippet action menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnippetMenuAction {
+    Insert,
+    Copy,
+    Edit,
+    Duplicate,
+    New,
+    NewFromClipboard,
+    Delete,
+}
+
+/// One action in the script action menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptMenuAction {
+    Run,
+    Edit,
+    Duplicate,
+    New,
+    ClearConsole,
+    Delete,
+}
+
+/// Which editor a [`FeatureForm`] drives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FormKind {
+    Snippet { id: Option<String>, duplicate: bool },
+    Script { id: Option<String>, duplicate: bool },
+}
+
+/// Editable form state. Values map to the field order shown by the surface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FeatureForm {
+    pub(crate) kind: FormKind,
+    pub(crate) values: Vec<String>,
+    pub(crate) focus: usize,
+    pub(crate) error: Option<String>,
+}
+
+impl FeatureForm {
+    pub(crate) fn is_snippet(&self) -> bool {
+        matches!(self.kind, FormKind::Snippet { .. })
+    }
+
+    pub(crate) fn is_script(&self) -> bool {
+        matches!(self.kind, FormKind::Script { .. })
+    }
+
+    pub(crate) fn title(&self) -> &'static str {
+        match &self.kind {
+            FormKind::Snippet { id: None, .. } => "New Snippet",
+            FormKind::Snippet { id: Some(_), .. } => "Edit Snippet",
+            FormKind::Script { id: None, .. } => "New Script",
+            FormKind::Script { id: Some(_), .. } => "Edit Script",
+        }
+    }
+
+    pub(crate) fn field_labels(&self) -> &'static [&'static str] {
+        if self.is_snippet() {
+            &["Name", "Keyword", "Tags", "Body"]
+        } else {
+            &[
+                "Name",
+                "Keyword",
+                "Program",
+                "Arguments",
+                "Working directory",
+                "Description",
+            ]
+        }
+    }
+
+    pub(crate) fn placeholders(&self) -> &'static [&'static str] {
+        if self.is_snippet() {
+            &[
+                "Snippet name",
+                "optional trigger, e.g. sig",
+                "comma-separated tags",
+                "Text to insert. Use \\n for a line break.",
+            ]
+        } else {
+            &[
+                "Script name",
+                "optional trigger, e.g. bp",
+                "Executable or script path",
+                "Arguments, space-separated; quote values with spaces",
+                "optional working directory",
+                "What this script does",
+            ]
+        }
+    }
+
+    pub(crate) fn field_count(&self) -> usize {
+        self.field_labels().len()
+    }
 }
 
 /// One bounded, rendered row.
@@ -333,6 +431,9 @@ pub(crate) struct LocalFeatures {
     pub(crate) script_poll: u64,
     pub(crate) clipboard_menu: Option<usize>,
     pub(crate) clipboard_type_open: bool,
+    pub(crate) snippet_menu: Option<usize>,
+    pub(crate) script_menu: Option<usize>,
+    pub(crate) form: Option<FeatureForm>,
     pub(crate) link_cache: HashMap<String, LinkPreview>,
     image_previews: VecDeque<(u64, Option<Arc<RenderImage>>)>,
     image_preview_running: bool,
@@ -358,6 +459,9 @@ impl Default for LocalFeatures {
             script_poll: 0,
             clipboard_menu: None,
             clipboard_type_open: false,
+            snippet_menu: None,
+            script_menu: None,
+            form: None,
             link_cache: HashMap::new(),
             image_previews: VecDeque::new(),
             image_preview_running: false,
@@ -452,6 +556,11 @@ fn script_rows(library: &ScriptLibrary) -> Vec<ScriptRow> {
                 script.program.clone(),
             );
             row.keyword = script.keyword.clone();
+            row.args = script.args.clone();
+            row.cwd = script
+                .cwd
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned());
             row.description = script.description.clone();
             row
         })
@@ -620,6 +729,11 @@ impl crate::Launcher {
         let rest = rest.to_owned();
         let switching = self.local.mode.as_ref().map(FeatureMode::kind) != Some(kind);
         if switching {
+            self.local.clipboard_menu = None;
+            self.local.clipboard_type_open = false;
+            self.local.snippet_menu = None;
+            self.local.script_menu = None;
+            self.local.form = None;
             self.ensure_local_services();
             self.rebuild_feature_providers();
             self.local.mode = Some(self.open_feature_mode(kind));
@@ -1222,6 +1336,629 @@ impl crate::Launcher {
         self.execute_clipboard_action(action, window, cx);
     }
 
+    /// Whether a snippet or script action menu is open.
+    pub(crate) fn feature_menu_open(&self) -> bool {
+        self.local.snippet_menu.is_some() || self.local.script_menu.is_some()
+    }
+
+    /// Whether a create/edit form owns the keyboard.
+    pub(crate) fn form_open(&self) -> bool {
+        self.local.form.is_some()
+    }
+
+    /// Closes a feature form and any feature action menu.
+    pub(crate) fn close_feature_overlays(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let had_form = self.local.form.take().is_some();
+        let had_menu =
+            self.local.snippet_menu.take().is_some() | self.local.script_menu.take().is_some();
+        if had_form {
+            for input in &self.form_inputs {
+                input.update(cx, |input, cx| input.clear(window, cx));
+            }
+            compat::focus(window, &self.input.focus_handle(cx), cx);
+            self.status = "Edit cancelled".to_owned();
+            self.sync_mode_status();
+        }
+        had_form || had_menu
+    }
+
+    /// Toggles the action menu for the active feature.
+    pub(crate) fn toggle_feature_menu(&mut self) {
+        if self.form_open() {
+            self.status = "Save or cancel the editor first".to_owned();
+            self.sync_mode_status();
+            return;
+        }
+        match self.local.mode.as_ref().map(FeatureMode::kind) {
+            Some(FeatureKind::Clipboard) => self.toggle_clipboard_menu(),
+            Some(FeatureKind::Snippets) => {
+                self.local.snippet_menu = if self.local.snippet_menu.is_some() {
+                    None
+                } else {
+                    Some(0)
+                };
+            }
+            Some(FeatureKind::Scripts) => {
+                self.local.script_menu = if self.local.script_menu.is_some() {
+                    None
+                } else {
+                    Some(0)
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// Moves the open snippet/script action menu.
+    pub(crate) fn feature_menu_navigate(&mut self, delta: i32) {
+        let len = match self.local.mode.as_ref().map(FeatureMode::kind) {
+            Some(FeatureKind::Snippets) => self.snippet_menu_items().len(),
+            Some(FeatureKind::Scripts) => self.script_menu_items().len(),
+            _ => return,
+        };
+        if len == 0 {
+            return;
+        }
+        let slot = match self.local.mode.as_ref().map(FeatureMode::kind) {
+            Some(FeatureKind::Snippets) => self.local.snippet_menu.as_mut(),
+            Some(FeatureKind::Scripts) => self.local.script_menu.as_mut(),
+            _ => None,
+        };
+        if let Some(selected) = slot {
+            *selected = ((*selected as i64 + i64::from(delta)).clamp(0, (len - 1) as i64)) as usize;
+        }
+    }
+
+    pub(crate) fn snippet_menu_items(&self) -> Vec<(SnippetMenuAction, &'static str)> {
+        vec![
+            (SnippetMenuAction::Insert, "Insert"),
+            (SnippetMenuAction::Copy, "Copy"),
+            (SnippetMenuAction::Edit, "Edit"),
+            (SnippetMenuAction::Duplicate, "Duplicate"),
+            (SnippetMenuAction::New, "New Snippet"),
+            (
+                SnippetMenuAction::NewFromClipboard,
+                "New Snippet from Clipboard",
+            ),
+            (SnippetMenuAction::Delete, "Delete"),
+        ]
+    }
+
+    pub(crate) fn script_menu_items(&self) -> Vec<(ScriptMenuAction, &'static str)> {
+        let running = matches!(self.local.mode.as_ref(), Some(FeatureMode::Scripts(mode)) if mode.is_running());
+        vec![
+            (
+                ScriptMenuAction::Run,
+                if running { "Cancel Run" } else { "Run" },
+            ),
+            (ScriptMenuAction::Edit, "Edit"),
+            (ScriptMenuAction::Duplicate, "Duplicate"),
+            (ScriptMenuAction::New, "New Script"),
+            (ScriptMenuAction::ClearConsole, "Clear Output"),
+            (ScriptMenuAction::Delete, "Delete"),
+        ]
+    }
+
+    pub(crate) fn execute_feature_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.local.mode.as_ref().map(FeatureMode::kind) {
+            Some(FeatureKind::Snippets) => {
+                let Some(selected) = self.local.snippet_menu.take() else {
+                    return;
+                };
+                let Some((action, _)) = self.snippet_menu_items().get(selected).copied() else {
+                    return;
+                };
+                self.execute_snippet_menu(action, window, cx);
+            }
+            Some(FeatureKind::Scripts) => {
+                let Some(selected) = self.local.script_menu.take() else {
+                    return;
+                };
+                let Some((action, _)) = self.script_menu_items().get(selected).copied() else {
+                    return;
+                };
+                self.execute_script_menu(action, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn sync_mode_status(&mut self) {
+        let status = self.status.clone();
+        match self.local.mode.as_mut() {
+            Some(FeatureMode::Snippets(mode)) => mode.set_status(status),
+            Some(FeatureMode::Scripts(mode)) => mode.set_status(status),
+            _ => {}
+        }
+    }
+
+    fn execute_snippet_menu(
+        &mut self,
+        action: SnippetMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = match self.local.mode.as_ref() {
+            Some(FeatureMode::Snippets(mode)) => mode.selected_row().cloned(),
+            _ => None,
+        };
+        match action {
+            SnippetMenuAction::Insert => {
+                if let Some(row) = row
+                    && self.insert_snippet(&row.id, cx)
+                {
+                    self.finish_quick_action(window, cx);
+                }
+            }
+            SnippetMenuAction::Copy => {
+                if let Some(row) = row
+                    && self.copy_snippet(&row.id, cx)
+                {
+                    self.finish_quick_action(window, cx);
+                }
+            }
+            SnippetMenuAction::Edit => {
+                if let Some(row) = row {
+                    self.open_snippet_form(Some(row), false, window, cx);
+                }
+            }
+            SnippetMenuAction::Duplicate => {
+                if let Some(row) = row {
+                    self.open_snippet_form(Some(row), true, window, cx);
+                }
+            }
+            SnippetMenuAction::New => self.open_snippet_form(None, false, window, cx),
+            SnippetMenuAction::NewFromClipboard => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    self.status = "Clipboard does not contain text".to_owned();
+                } else {
+                    self.open_snippet_form(None, false, window, cx);
+                    if let Some(form) = self.local.form.as_mut() {
+                        let name = text
+                            .lines()
+                            .find(|line| !line.trim().is_empty())
+                            .unwrap_or("Clipboard Snippet")
+                            .trim()
+                            .chars()
+                            .take(80)
+                            .collect::<String>();
+                        form.values =
+                            vec![name, String::new(), String::new(), escape_newlines(&text)];
+                    }
+                    self.populate_form_inputs(window, cx);
+                    self.status = "Snippet editor".to_owned();
+                    self.sync_mode_status();
+                }
+            }
+            SnippetMenuAction::Delete => {
+                if let Some(row) = row {
+                    self.delete_snippet_id(&row.id, cx);
+                    self.refresh_snippet_mode();
+                }
+            }
+        }
+        self.sync_mode_status();
+    }
+
+    fn execute_script_menu(
+        &mut self,
+        action: ScriptMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = match self.local.mode.as_ref() {
+            Some(FeatureMode::Scripts(mode)) => mode.selected_row().cloned(),
+            _ => None,
+        };
+        match action {
+            ScriptMenuAction::Run => {
+                let running = matches!(
+                    self.local.mode.as_ref(),
+                    Some(FeatureMode::Scripts(mode)) if mode.is_running()
+                );
+                if running {
+                    if let Some(FeatureMode::Scripts(mode)) = self.local.mode.as_mut()
+                        && let Some(ScriptIntent::Cancel { run }) =
+                            mode.apply_action(ScriptAction::Cancel)
+                    {
+                        self.cancel_script(run, cx);
+                    }
+                } else if let Some(row) = row {
+                    self.run_script(&row.id, cx);
+                }
+            }
+            ScriptMenuAction::Edit => {
+                if let Some(row) = row {
+                    self.open_script_form(Some(row), false, window, cx);
+                }
+            }
+            ScriptMenuAction::Duplicate => {
+                if let Some(row) = row {
+                    self.open_script_form(Some(row), true, window, cx);
+                }
+            }
+            ScriptMenuAction::New => self.open_script_form(None, false, window, cx),
+            ScriptMenuAction::ClearConsole => {
+                if let Some(FeatureMode::Scripts(mode)) = self.local.mode.as_mut() {
+                    mode.clear_console();
+                    self.status = "Script output cleared".to_owned();
+                }
+            }
+            ScriptMenuAction::Delete => {
+                if let Some(row) = row {
+                    self.delete_script_id(&row.id, cx);
+                }
+            }
+        }
+        self.sync_mode_status();
+        cx.notify();
+    }
+
+    /// Opens the snippet editor, prefilled for edit/duplicate.
+    pub(crate) fn open_snippet_form(
+        &mut self,
+        row: Option<SnippetRow>,
+        duplicate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (kind, values) = match row {
+            None => (
+                FormKind::Snippet {
+                    id: None,
+                    duplicate: false,
+                },
+                vec![String::new(), String::new(), String::new(), String::new()],
+            ),
+            Some(row) => {
+                let name = if duplicate {
+                    format!("{} Copy", row.name)
+                } else {
+                    row.name.clone()
+                };
+                (
+                    FormKind::Snippet {
+                        id: (!duplicate).then_some(row.id),
+                        duplicate,
+                    },
+                    vec![
+                        name,
+                        row.keyword.unwrap_or_default(),
+                        row.tags.join(", "),
+                        escape_newlines(&row.body),
+                    ],
+                )
+            }
+        };
+        self.local.snippet_menu = None;
+        self.local.script_menu = None;
+        self.local.form = Some(FeatureForm {
+            kind,
+            values,
+            focus: 0,
+            error: None,
+        });
+        self.populate_form_inputs(window, cx);
+        self.status = "Snippet editor".to_owned();
+        self.sync_mode_status();
+        cx.notify();
+    }
+
+    /// Opens the script editor, prefilled for edit/duplicate.
+    pub(crate) fn open_script_form(
+        &mut self,
+        row: Option<ScriptRow>,
+        duplicate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = row.as_ref().and_then(|row| {
+            ScriptId::new(row.id.clone())
+                .ok()
+                .and_then(|id| self.local.scripts.as_ref()?.library().get(&id).cloned())
+        });
+        let (kind, values) = match (row, existing) {
+            (Some(row), Some(script)) => {
+                let name = if duplicate {
+                    format!("{} Copy", script.name)
+                } else {
+                    script.name.clone()
+                };
+                (
+                    FormKind::Script {
+                        id: (!duplicate).then_some(row.id),
+                        duplicate,
+                    },
+                    vec![
+                        name,
+                        script.keyword.unwrap_or_default(),
+                        script.program,
+                        quote_arguments(&script.args),
+                        script
+                            .cwd
+                            .as_ref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        escape_newlines(&script.description),
+                    ],
+                )
+            }
+            (Some(row), None) => (
+                FormKind::Script {
+                    id: (!duplicate).then_some(row.id),
+                    duplicate,
+                },
+                vec![
+                    if duplicate {
+                        format!("{} Copy", row.name)
+                    } else {
+                        row.name.clone()
+                    },
+                    row.keyword.clone().unwrap_or_default(),
+                    row.program.clone(),
+                    String::new(),
+                    String::new(),
+                    escape_newlines(&row.description),
+                ],
+            ),
+            (None, _) => (
+                FormKind::Script {
+                    id: None,
+                    duplicate: false,
+                },
+                vec![
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ],
+            ),
+        };
+        self.local.snippet_menu = None;
+        self.local.script_menu = None;
+        self.local.form = Some(FeatureForm {
+            kind,
+            values,
+            focus: 0,
+            error: None,
+        });
+        self.populate_form_inputs(window, cx);
+        self.status = "Script editor".to_owned();
+        self.sync_mode_status();
+        cx.notify();
+    }
+
+    fn populate_form_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.local.form.as_ref() else {
+            return;
+        };
+        let values = form.values.clone();
+        let placeholders = form.placeholders().to_vec();
+        let focus = form.focus;
+        for (index, input) in self.form_inputs.iter().enumerate() {
+            let value = values.get(index).cloned().unwrap_or_default();
+            let placeholder = placeholders
+                .get(index)
+                .copied()
+                .unwrap_or("Field")
+                .to_owned();
+            input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, cx);
+                input.set_value(&value, window, cx);
+            });
+        }
+        if let Some(input) = self.form_inputs.get(focus) {
+            compat::focus(window, &input.focus_handle(cx), cx);
+        }
+    }
+
+    pub(crate) fn on_form_field_changed(
+        &mut self,
+        index: usize,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.local.form.as_mut()
+            && let Some(slot) = form.values.get_mut(index)
+        {
+            *slot = value.to_owned();
+            cx.notify();
+        }
+    }
+
+    /// Moves focus between form fields with Tab/Shift+Tab.
+    pub(crate) fn form_move_focus(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.local.form.as_mut() else {
+            return;
+        };
+        let count = form.field_count();
+        if count == 0 {
+            return;
+        }
+        form.focus = if forward {
+            (form.focus + 1) % count
+        } else {
+            (form.focus + count - 1) % count
+        };
+        let focus = form.focus;
+        if let Some(input) = self.form_inputs.get(focus) {
+            compat::focus(window, &input.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Saves the open form. On validation failure the form stays open.
+    pub(crate) fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.local.form.clone() else {
+            return;
+        };
+        let result = match &form.kind {
+            FormKind::Snippet { id, .. } => self.save_snippet_form(&form, id.as_deref(), cx),
+            FormKind::Script { id, .. } => self.save_script_form(&form, id.as_deref()),
+        };
+        match result {
+            Ok(()) => {
+                self.local.form = None;
+                for input in &self.form_inputs {
+                    input.update(cx, |input, cx| input.clear(window, cx));
+                }
+                compat::focus(window, &self.input.focus_handle(cx), cx);
+                self.refresh_snippet_mode();
+                self.refresh_script_mode();
+                self.rebuild_feature_providers();
+                self.status = match form.kind {
+                    FormKind::Snippet { id: Some(_), .. } => "Snippet updated".to_owned(),
+                    FormKind::Snippet { id: None, .. } => "Snippet created".to_owned(),
+                    FormKind::Script { id: Some(_), .. } => "Script updated".to_owned(),
+                    FormKind::Script { id: None, .. } => "Script created".to_owned(),
+                };
+                self.sync_mode_status();
+            }
+            Err(error) => {
+                if let Some(open) = self.local.form.as_mut() {
+                    open.error = Some(error.clone());
+                }
+                self.status = error;
+                self.sync_mode_status();
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_snippet_form(
+        &mut self,
+        form: &FeatureForm,
+        id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let name = form.values.first().map_or("", String::as_str).trim();
+        let body = unescape_newlines(form.values.get(3).map_or("", String::as_str));
+        if name.is_empty() || body.trim().is_empty() {
+            return Err("A snippet name and body are required".to_owned());
+        }
+        let keyword = form
+            .values
+            .get(1)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let tags: Vec<String> = form
+            .values
+            .get(2)
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let draft = crate::views::snippets::SnippetDraft {
+            name: name.to_owned(),
+            keyword: keyword.unwrap_or_default(),
+            body,
+            tags: tags.join(", "),
+        };
+        match id {
+            Some(id) => self.update_snippet(id, &draft, cx),
+            None => self.create_snippet_from_draft(&draft, cx),
+        }
+    }
+
+    fn save_script_form(&mut self, form: &FeatureForm, id: Option<&str>) -> Result<(), String> {
+        let name = form.values.first().map_or("", String::as_str).trim();
+        let program = form.values.get(2).map_or("", String::as_str).trim();
+        if name.is_empty() || program.is_empty() {
+            return Err("A script name and program are required".to_owned());
+        }
+        let keyword = form
+            .values
+            .get(1)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let args = split_arguments(form.values.get(3).map_or("", String::as_str));
+        let cwd = form
+            .values
+            .get(4)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from);
+        let description = unescape_newlines(form.values.get(5).map_or("", String::as_str));
+        let Some(driver) = self.driver.as_ref() else {
+            return Err("Storage is not available".to_owned());
+        };
+        let Some(service) = self.local.scripts.as_mut() else {
+            return Err("Script library is not available".to_owned());
+        };
+        match id {
+            Some(id) => {
+                let script_id = ScriptId::new(id.to_owned()).map_err(|error| error.to_string())?;
+                let mut script = service
+                    .library()
+                    .get(&script_id)
+                    .cloned()
+                    .ok_or_else(|| "Script was not found".to_owned())?;
+                script.name = name.to_owned();
+                script.keyword = keyword;
+                script.program = program.to_owned();
+                script.args = args;
+                script.cwd = cwd;
+                script.description = description;
+                script.validate().map_err(|error| error.to_string())?;
+                service
+                    .update(driver, script)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
+            None => service
+                .create_with(
+                    driver,
+                    name,
+                    keyword,
+                    program,
+                    args,
+                    cwd,
+                    description,
+                    unix_now(),
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    fn finish_quick_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            if self.hotkey_registered() {
+                self.dismiss(true, window, cx);
+            }
+            if self.visible {
+                window.minimize_window();
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (window, cx);
+        }
+    }
+
     fn execute_clipboard_action(
         &mut self,
         action: ClipboardMenuAction,
@@ -1662,12 +2399,22 @@ impl crate::Launcher {
             _ => None,
         };
         match intent {
-            Some(SnippetIntent::Insert { id }) => self.insert_snippet(&id, cx),
-            Some(SnippetIntent::Copy { id }) => self.copy_snippet(&id, cx),
+            Some(SnippetIntent::Insert { id }) => {
+                if self.insert_snippet(&id, cx) {
+                    self.finish_quick_action(window, cx);
+                }
+            }
+            Some(SnippetIntent::Copy { id }) => {
+                if self.copy_snippet(&id, cx) {
+                    self.finish_quick_action(window, cx);
+                }
+            }
             Some(SnippetIntent::Delete { id }) => self.delete_snippet_id(&id, cx),
-            Some(SnippetIntent::Create(draft)) => self.create_snippet_from_draft(&draft, cx),
+            Some(SnippetIntent::Create(draft)) => {
+                let _ = self.create_snippet_from_draft(&draft, cx);
+            }
             Some(SnippetIntent::Update { id, draft }) => {
-                self.update_snippet(&id, &draft, cx);
+                let _ = self.update_snippet(&id, &draft, cx);
             }
             None => {}
         }
@@ -1845,16 +2592,16 @@ impl crate::Launcher {
         &mut self,
         draft: &crate::views::snippets::SnippetDraft,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         let Some(driver) = self.driver.as_ref() else {
-            return;
+            return Err("Storage is not available".to_owned());
         };
         let Some(service) = self.local.snippets.as_mut() else {
-            return;
+            return Err("Snippet library is not available".to_owned());
         };
         let tags = draft.tag_list();
         let keyword = (!draft.keyword.trim().is_empty()).then(|| draft.keyword.trim().to_owned());
-        match service.create(
+        let result = match service.create(
             driver,
             draft.name.trim(),
             keyword,
@@ -1866,10 +2613,12 @@ impl crate::Launcher {
                 self.status = format!("Created snippet {:?}", snippet.name());
                 self.refresh_snippet_mode();
                 self.rebuild_feature_providers();
+                Ok(())
             }
-            Err(error) => self.status = error.to_string(),
-        }
+            Err(error) => Err(error.to_string()),
+        };
         cx.notify();
+        result
     }
 
     fn update_snippet(
@@ -1877,21 +2626,19 @@ impl crate::Launcher {
         id: &str,
         draft: &crate::views::snippets::SnippetDraft,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         let Ok(id) = SnippetId::parse(id) else {
-            self.status = "Invalid snippet identity".to_owned();
-            cx.notify();
-            return;
+            return Err("Invalid snippet identity".to_owned());
         };
         let Some(driver) = self.driver.as_ref() else {
-            return;
+            return Err("Storage is not available".to_owned());
         };
         let Some(service) = self.local.snippets.as_mut() else {
-            return;
+            return Err("Snippet library is not available".to_owned());
         };
         let tags = draft.tag_list();
         let keyword = (!draft.keyword.trim().is_empty()).then(|| draft.keyword.trim().to_owned());
-        match service.update(
+        let result = match service.update(
             driver,
             &id,
             draft.name.trim(),
@@ -1904,10 +2651,13 @@ impl crate::Launcher {
                 self.status = format!("Updated snippet {:?}", snippet.name());
                 self.refresh_snippet_mode();
                 self.rebuild_feature_providers();
+                Ok(())
             }
-            Err(error) => self.status = error.to_string(),
-        }
+            Err(error) => Err(error.to_string()),
+        };
+        self.sync_mode_status();
         cx.notify();
+        result
     }
 
     fn delete_snippet(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -1950,6 +2700,7 @@ impl crate::Launcher {
             Ok(false) => self.status = "Snippet was not found".to_owned(),
             Err(error) => self.status = error.to_string(),
         }
+        self.sync_mode_status();
         cx.notify();
     }
 
@@ -1965,19 +2716,19 @@ impl crate::Launcher {
         }
     }
 
-    fn insert_snippet(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.paste_snippet(id, true, cx);
+    fn insert_snippet(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.paste_snippet(id, true, cx)
     }
 
-    fn copy_snippet(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.paste_snippet(id, false, cx);
+    fn copy_snippet(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.paste_snippet(id, false, cx)
     }
 
-    fn paste_snippet(&mut self, id: &str, insert: bool, cx: &mut Context<Self>) {
+    fn paste_snippet(&mut self, id: &str, insert: bool, cx: &mut Context<Self>) -> bool {
         let Ok(id) = SnippetId::parse(id) else {
             self.status = "Invalid snippet identity".to_owned();
             cx.notify();
-            return;
+            return false;
         };
         let Some(snippet) = self
             .local
@@ -1987,7 +2738,7 @@ impl crate::Launcher {
         else {
             self.status = "Snippet was not found".to_owned();
             cx.notify();
-            return;
+            return false;
         };
         let clipboard_text = cx.read_from_clipboard().and_then(|item| item.text());
         let mut context = PlaceholderContext::new(unix_now());
@@ -2021,14 +2772,20 @@ impl crate::Launcher {
                 Err(error) => Err(error.to_string()),
             }
         };
-        match outcome {
+        let succeeded = match outcome {
             Ok(Some(outcome)) => {
                 self.status = self.status_for_outcome(&outcome, "Snippet");
+                outcome.copied()
             }
-            Ok(None) => {}
-            Err(error) => self.status = format!("Snippet action failed: {error}"),
-        }
+            Ok(None) => false,
+            Err(error) => {
+                self.status = format!("Snippet action failed: {error}");
+                false
+            }
+        };
+        self.sync_mode_status();
         cx.notify();
+        succeeded
     }
 
     fn create_script(&mut self, payload: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2101,6 +2858,7 @@ impl crate::Launcher {
             Ok(false) => self.status = "Script was not found".to_owned(),
             Err(error) => self.status = error.to_string(),
         }
+        self.sync_mode_status();
         cx.notify();
     }
 
@@ -2245,6 +3003,101 @@ fn link_preview_from_metadata(metadata: crate::link_preview::LinkMetadata) -> Li
     }
 }
 
+/// Form fields are single-line, so newlines travel as `\n` escapes.
+fn escape_newlines(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+pub(crate) fn unescape_newlines(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            output.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => output.push('\n'),
+            Some('t') => output.push('\t'),
+            Some('\\') => output.push('\\'),
+            Some(other) => {
+                output.push('\\');
+                output.push(other);
+            }
+            None => output.push('\\'),
+        }
+    }
+    output
+}
+
+/// Splits a command line into arguments, honouring single and double quotes
+/// and backslash escapes without invoking a shell.
+fn split_arguments(input: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut chars = input.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => match chars.peek().copied() {
+                Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
+                    current.push(chars.next().expect("peeked character"));
+                    started = true;
+                }
+                // Preserve Windows path separators. Backslash is only an
+                // escape before whitespace, a quote or another backslash.
+                _ => {
+                    current.push('\\');
+                    started = true;
+                }
+            },
+            '"' | '\'' if quote.is_none() => {
+                quote = Some(character);
+                started = true;
+            }
+            '"' | '\'' if quote == Some(character) => {
+                quote = None;
+            }
+            character if character.is_whitespace() && quote.is_none() => {
+                if started {
+                    arguments.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            character => {
+                current.push(character);
+                started = true;
+            }
+        }
+    }
+    if started {
+        arguments.push(current);
+    }
+    arguments
+}
+
+fn quote_arguments(arguments: &[String]) -> String {
+    arguments
+        .iter()
+        .map(|argument| {
+            if argument.is_empty()
+                || argument.chars().any(|character| {
+                    character.is_whitespace() || matches!(character, '"' | '\'' | '\\')
+                })
+            {
+                format!(
+                    "\"{}\"",
+                    argument.replace('\\', "\\\\").replace('"', "\\\"")
+                )
+            } else {
+                argument.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn feature_placeholder(kind: FeatureKind) -> &'static str {
     match kind {
         FeatureKind::Clipboard => "Type to filter entries…",
@@ -2374,5 +3227,61 @@ mod tests {
         let rows = feature.rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Ping");
+    }
+
+    #[test]
+    fn newline_escapes_round_trip_for_single_line_form_fields() {
+        let body = "First line\nSecond\tline \\ literal";
+        assert_eq!(unescape_newlines(&escape_newlines(body)), body);
+        assert_eq!(unescape_newlines(r"a\nb"), "a\nb");
+    }
+
+    #[test]
+    fn arguments_split_quotes_and_escapes_without_a_shell() {
+        assert_eq!(
+            split_arguments(r#"one "two words" 'three words' four\ five"#),
+            vec!["one", "two words", "three words", "four five"]
+        );
+        assert_eq!(split_arguments(""), Vec::<String>::new());
+        assert_eq!(split_arguments(r#""""#), vec![""]);
+        assert_eq!(
+            split_arguments(r"C:\temp\file.txt --flag"),
+            vec![r"C:\temp\file.txt", "--flag"]
+        );
+        let arguments = vec![
+            "two words".to_owned(),
+            r"C:\temp\a b".to_owned(),
+            "plain".to_owned(),
+        ];
+        assert_eq!(split_arguments(&quote_arguments(&arguments)), arguments);
+    }
+
+    #[test]
+    fn forms_expose_the_expected_fields() {
+        let snippet = FeatureForm {
+            kind: FormKind::Snippet {
+                id: None,
+                duplicate: false,
+            },
+            values: vec![String::new(); 4],
+            focus: 0,
+            error: None,
+        };
+        assert_eq!(snippet.field_labels().len(), 4);
+        assert!(snippet.is_snippet());
+        assert_eq!(snippet.title(), "New Snippet");
+
+        let script = FeatureForm {
+            kind: FormKind::Script {
+                id: Some("id".to_owned()),
+                duplicate: false,
+            },
+            values: vec![String::new(); 6],
+            focus: 0,
+            error: None,
+        };
+        assert_eq!(script.field_labels().len(), 6);
+        assert!(script.is_script());
+        assert_eq!(script.title(), "Edit Script");
     }
 }

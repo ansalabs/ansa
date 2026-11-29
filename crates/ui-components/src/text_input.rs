@@ -371,6 +371,23 @@ impl TextInput {
         Some((line, bounds, scale_factor))
     }
 
+    /// Replace the whole value (for example when a form preloads a record).
+    ///
+    /// Emits [`Changed`] when the value differs. Undo history is discarded so a
+    /// preloaded field cannot be undone back into another record's text.
+    pub fn set_value(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.content() == value {
+            return;
+        }
+        self.model.set_content(value);
+        self.last_layout = None;
+        self.last_bounds = None;
+        self.is_selecting = false;
+        cx.emit(Changed(self.model.content().to_owned()));
+        cx.notify();
+        window.invalidate_character_coordinates();
+    }
+
     /// Clear text, selection and any marked composition.
     ///
     /// Undo and redo history are always discarded, even when the field was

@@ -9,6 +9,8 @@ use crate::*;
 pub(crate) struct Launcher {
     pub(crate) input: Entity<TextInput>,
     pub(crate) action_input: Entity<TextInput>,
+    pub(crate) form_inputs: Vec<Entity<TextInput>>,
+    pub(crate) _form_subscriptions: Vec<Subscription>,
     pub(crate) panel: Option<ActionPanel>,
     pub(crate) actions_focus: FocusHandle,
     pub(crate) engine: Engine,
@@ -127,6 +129,27 @@ impl Launcher {
         let theme = Palette::new(light).input_theme();
         input.update(cx, |input, cx| input.set_theme(theme, cx));
         action_input.update(cx, |input, cx| input.set_theme(theme, cx));
+        let form_inputs: Vec<Entity<TextInput>> = (0..6)
+            .map(|_| {
+                cx.new(|cx| {
+                    let mut input = TextInput::new(cx);
+                    input.set_typography(13., 20., cx);
+                    input
+                })
+            })
+            .collect();
+        for form_input in &form_inputs {
+            form_input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
+        let form_subscriptions = form_inputs
+            .iter()
+            .enumerate()
+            .map(|(index, form_input)| {
+                cx.subscribe(form_input, move |this, _, event: &Changed, cx| {
+                    this.on_form_field_changed(index, &event.0, cx);
+                })
+            })
+            .collect();
         #[cfg(feature = "upstream-candidate")]
         action_input.update(cx, |input, cx| {
             input.set_accessibility_label("Search actions", cx);
@@ -195,6 +218,8 @@ impl Launcher {
         Self {
             input,
             action_input,
+            form_inputs,
+            _form_subscriptions: form_subscriptions,
             panel: None,
             actions_focus: cx.focus_handle(),
             engine,
@@ -1012,6 +1037,10 @@ impl Render for Launcher {
         let is_feature = feature.is_some();
         let is_clipboard =
             feature.is_some_and(|mode| mode.kind() == crate::feature_mode::FeatureKind::Clipboard);
+        let is_snippets =
+            feature.is_some_and(|mode| mode.kind() == crate::feature_mode::FeatureKind::Snippets);
+        let is_scripts =
+            feature.is_some_and(|mode| mode.kind() == crate::feature_mode::FeatureKind::Scripts);
         let feature_label = feature.map_or("", |mode| mode.kind().label());
         let feature_hint = feature.map_or("", |mode| mode.kind().hint());
         let feature_primary = feature.map_or("", |mode| mode.kind().primary_label());
@@ -1104,7 +1133,10 @@ impl Render for Launcher {
             && window.viewport_size().width >= px(640.);
         let search_back = icon_control("search-back", Icon::Back, palette.subtle, palette)
             .on_click(cx.listener(move |this, _, window, cx| {
-                if (is_calculator || is_emoji || is_feature) && this.panel.is_none() && !back {
+                if this.form_open() {
+                    this.close_feature_overlays(window, cx);
+                } else if (is_calculator || is_emoji || is_feature) && this.panel.is_none() && !back
+                {
                     if !this.is_composing(cx) {
                         this.input.update(cx, |input, cx| input.clear(window, cx));
                         compat::focus(window, &this.input.focus_handle(cx), cx);
@@ -1124,7 +1156,18 @@ impl Render for Launcher {
                 .flatten()
                 .map(|entry| entry.title.clone())
         } else if is_feature {
-            (!feature_primary.is_empty()).then(|| feature_primary.to_owned())
+            let scripts_running = matches!(
+                feature,
+                Some(crate::feature_mode::FeatureMode::Scripts(mode)) if mode.is_running()
+            );
+            let label = if self.form_open() {
+                "Save"
+            } else if scripts_running {
+                "Cancel"
+            } else {
+                feature_primary
+            };
+            (!label.is_empty()).then(|| label.to_owned())
         } else if is_emoji {
             (emoji_count > 0).then(|| "Copy Emoji".into())
         } else if is_calculator {
@@ -1549,7 +1592,13 @@ impl Render for Launcher {
                     .when(is_clipboard, |el| {
                         el.child(clipboard_surface::body(self, palette, window, cx))
                     })
-                    .when(is_feature && !is_clipboard, |el| {
+                    .when(is_snippets, |el| {
+                        el.child(snippet_surface::body(self, palette, window, cx))
+                    })
+                    .when(is_scripts, |el| {
+                        el.child(script_surface::body(self, palette, window, cx))
+                    })
+                    .when(is_feature && !is_clipboard && !is_snippets && !is_scripts, |el| {
                         let theme = Palette::new(self.light).theme;
                         let list = div()
                             .id("feature-list")
@@ -1813,7 +1862,13 @@ impl Render for Launcher {
             .when(is_clipboard, |el| {
                 el.child(clipboard_surface::footer(self, palette, cx))
             })
-            .when(!is_clipboard, |el| {
+            .when(is_snippets, |el| {
+                el.child(snippet_surface::footer(self, palette, cx))
+            })
+            .when(is_scripts, |el| {
+                el.child(script_surface::footer(self, palette, cx))
+            })
+            .when(!is_clipboard && !is_snippets && !is_scripts, |el| {
                 el.child(
                     div()
                         .h(px(42.))

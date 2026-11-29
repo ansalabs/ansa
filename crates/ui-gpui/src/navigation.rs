@@ -30,6 +30,11 @@ impl Launcher {
             cx.notify();
             return;
         }
+        if self.feature_menu_open() {
+            self.feature_menu_navigate(delta);
+            cx.notify();
+            return;
+        }
         if self.local.mode.is_some() {
             self.feature_navigate(delta, cx);
             cx.notify();
@@ -102,6 +107,11 @@ impl Launcher {
         }
         if self.clipboard_menu_open() {
             self.clipboard_menu_navigate(if first { -10_000 } else { 10_000 });
+            cx.notify();
+            return;
+        }
+        if self.feature_menu_open() {
+            self.feature_menu_navigate(if first { -10_000 } else { 10_000 });
             cx.notify();
             return;
         }
@@ -187,14 +197,8 @@ impl Launcher {
             cx.notify();
             return;
         }
-        if matches!(
-            self.local
-                .mode
-                .as_ref()
-                .map(crate::feature_mode::FeatureMode::kind),
-            Some(crate::feature_mode::FeatureKind::Clipboard)
-        ) {
-            self.toggle_clipboard_menu();
+        if self.local.mode.is_some() {
+            self.toggle_feature_menu();
             cx.notify();
             return;
         }
@@ -326,6 +330,10 @@ impl Launcher {
         if self.is_composing(cx) {
             return;
         }
+        if self.form_open() {
+            self.form_move_focus(forward, window, cx);
+            return;
+        }
         if self.setup.is_some() {
             self.setup_move_focus(forward, window, cx);
             return;
@@ -349,7 +357,7 @@ impl Launcher {
         }
         if self.panel.is_some() {
             self.close_actions(window, cx);
-        } else if self.close_clipboard_overlays() {
+        } else if self.close_feature_overlays(window, cx) || self.close_clipboard_overlays() {
             compat::focus(window, &self.input.focus_handle(cx), cx);
         } else if self.local.mode.is_some() {
             self.input.update(cx, |input, cx| input.clear(window, cx));
