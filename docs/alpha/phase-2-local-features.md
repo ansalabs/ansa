@@ -147,9 +147,10 @@ generic feature list:
   the fetched favicon, title, description and URL, with the local domain/URL
   card as the loading/failure fallback. Text metadata is delivered first and
   images arrive afterwards in parallel, so the card is useful before images
-  finish. A newly copied HTTP(S) link is prefetched once (bounded session cache
-  of 32 URLs) so opening the history is usually instant; the whole history is
-  never fetched. Public HTTP(S) hosts and ports only; private,
+  finish. A newly copied HTTP(S) link is prefetched once, and opening the
+  history prefetches up to eight visible link rows (bounded session cache of 32
+  URLs, at most eight in flight) so switching rows is usually instant; the whole
+  history is never fetched. Public HTTP(S) hosts and ports only; private,
   loopback and link-local targets are refused on the initial request and on
   every redirect. Timeout, redirects, HTML size and image size are bounded;
   images are decoded, resized to at most 512 px and re-encoded as PNG before

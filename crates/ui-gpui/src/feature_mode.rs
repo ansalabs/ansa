@@ -8,7 +8,7 @@
 //! the shell does not need a new `CommandKind` for UI navigation. Global search
 //! still sees the same features through `ansa_alpha` providers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ansa_alpha::{
@@ -331,8 +331,7 @@ pub(crate) struct LocalFeatures {
     pub(crate) clipboard_menu: Option<usize>,
     pub(crate) clipboard_type_open: bool,
     pub(crate) link_cache: HashMap<String, LinkPreview>,
-    pub(crate) link_loading: Option<String>,
-    pub(crate) link_generation: u64,
+    pub(crate) link_loading: HashSet<String>,
     pub(crate) snippets_attempted: bool,
     pub(crate) scripts_attempted: bool,
     pub(crate) clipboard_attempted: bool,
@@ -354,8 +353,7 @@ impl Default for LocalFeatures {
             clipboard_menu: None,
             clipboard_type_open: false,
             link_cache: HashMap::new(),
-            link_loading: None,
-            link_generation: 0,
+            link_loading: HashSet::new(),
             snippets_attempted: false,
             scripts_attempted: false,
             clipboard_attempted: false,
@@ -598,6 +596,9 @@ impl crate::Launcher {
         }
         if kind == FeatureKind::Clipboard {
             self.refresh_clipboard_rows(&rest, cx);
+            if switching {
+                self.prefetch_visible_links(cx);
+            }
         }
     }
 
@@ -784,7 +785,7 @@ impl crate::Launcher {
             .and_then(|value| self.local.link_cache.get(value).cloned());
         let loading = link_url
             .as_ref()
-            .is_some_and(|value| self.local.link_loading.as_deref() == Some(value.as_str()));
+            .is_some_and(|value| self.local.link_loading.contains(value));
         let link = (row.kind == ClipboardKind::Link)
             .then(|| cached.clone().unwrap_or_else(LinkPreview::loading));
         let preview = ClipboardPreview {
@@ -820,14 +821,13 @@ impl crate::Launcher {
     }
 
     fn start_link_preview_fetch(&mut self, url: String, cx: &mut Context<Self>) {
-        if self.local.link_loading.as_deref() == Some(url.as_str())
+        if self.local.link_loading.contains(&url)
             || self.local.link_cache.contains_key(&url)
+            || self.local.link_loading.len() >= 8
         {
             return;
         }
-        self.local.link_generation = self.local.link_generation.wrapping_add(1);
-        let generation = self.local.link_generation;
-        self.local.link_loading = Some(url.clone());
+        self.local.link_loading.insert(url.clone());
         let (sender, receiver) = async_channel::bounded(2);
         let worker_url = url.clone();
         std::thread::spawn(move || {
@@ -841,10 +841,6 @@ impl crate::Launcher {
         cx.spawn(async move |this, cx| {
             while let Ok(result) = receiver.recv().await {
                 let _ = this.update(cx, |this, cx| {
-                    if this.local.link_generation != generation {
-                        return;
-                    }
-                    this.local.link_loading = None;
                     match result {
                         Ok(crate::link_preview::LinkStage::Metadata(metadata)) => {
                             this.cache_link_preview(
@@ -862,12 +858,61 @@ impl crate::Launcher {
                             this.cache_link_preview(url.clone(), LinkPreview::failed(error));
                         }
                     }
-                    this.load_clipboard_preview(cx);
+                    let selected_url = match this.local.mode.as_ref() {
+                        Some(FeatureMode::Clipboard(mode)) => {
+                            mode.selected().and_then(|row| row.url.clone())
+                        }
+                        _ => None,
+                    };
+                    if selected_url.as_deref() == Some(url.as_str()) {
+                        this.load_clipboard_preview(cx);
+                    }
                     cx.notify();
                 });
             }
+            let _ = this.update(cx, |this, cx| {
+                this.local.link_loading.remove(&url);
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Prefetches a small, bounded set of visible link previews so selecting a
+    /// different row does not start from a cold network request.
+    pub(crate) fn prefetch_visible_links(&mut self, cx: &mut Context<Self>) {
+        let urls: Vec<String> = match self.local.mode.as_ref() {
+            Some(FeatureMode::Clipboard(mode)) => {
+                let selected = mode
+                    .selected()
+                    .filter(|row| row.kind == ClipboardKind::Link)
+                    .and_then(|row| row.url.clone());
+                let mut urls = Vec::new();
+                if let Some(url) = selected {
+                    urls.push(url);
+                }
+                for url in mode
+                    .visible_rows()
+                    .filter(|row| row.kind == ClipboardKind::Link)
+                    .filter_map(|row| row.url.clone())
+                {
+                    if urls.len() >= 8 {
+                        break;
+                    }
+                    if !urls.contains(&url) {
+                        urls.push(url);
+                    }
+                }
+                urls
+            }
+            _ => return,
+        };
+        for url in urls {
+            if self.local.link_loading.len() >= 8 {
+                break;
+            }
+            self.start_link_preview_fetch(url, cx);
+        }
     }
 
     /// Whether the clipboard action menu is open.

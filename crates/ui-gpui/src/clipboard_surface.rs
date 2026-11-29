@@ -334,18 +334,27 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .unwrap_or_else(|| domain.clone());
             let description = link.and_then(|link| link.description.clone());
             let site_name = link.and_then(|link| link.site_name.clone());
-            let banner = link.and_then(|link| link.image.as_ref()).map(|image| {
-                div().w_full().h(px(224.)).overflow_hidden().child(
-                    img(std::sync::Arc::new(GpuiImage::from_bytes(
-                        GpuiImageFormat::Png,
-                        image.png.clone(),
-                    )))
-                    .size_full()
-                    .rounded(px(10.))
-                    .object_fit(ObjectFit::Contain),
-                )
+            let banner_size = link.and_then(|link| link.image.as_ref()).map(|image| {
+                let aspect = image.width.max(1) as f32 / image.height.max(1) as f32;
+                let height = 200.0_f32.min(448.0 / aspect);
+                (height * aspect, height)
             });
+            let banner = link
+                .and_then(|link| link.image.as_ref())
+                .zip(banner_size)
+                .map(|(image, (width, height))| {
+                    div().w(px(width)).h(px(height)).overflow_hidden().child(
+                        img(std::sync::Arc::new(GpuiImage::from_bytes(
+                            GpuiImageFormat::Png,
+                            image.png.clone(),
+                        )))
+                        .size_full()
+                        .rounded(px(10.))
+                        .object_fit(ObjectFit::Contain),
+                    )
+                });
             let has_banner = banner.is_some();
+            let card_width = banner_size.map_or(448.0, |(width, _)| width);
             let badge = link
                 .and_then(|link| link.favicon.as_ref())
                 .map(|image| {
@@ -376,13 +385,12 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .items_center()
                 .child(
                     div()
-                        .w_full()
-                        .max_w(px(500.))
+                        .w(px(card_width))
                         .rounded(px(12.))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface)
                         .overflow_hidden()
+                        .when(!has_banner, |el| {
+                            el.bg(theme.surface).border_1().border_color(theme.border)
+                        })
                         .when_some(banner, |el, banner| el.child(banner))
                         .when(!has_banner, |el| {
                             el.child(

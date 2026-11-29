@@ -130,9 +130,10 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   bounded page metadata, favicon and OpenGraph image from the public host. That
   is the only network path: private/loopback targets, non-standard ports,
   credentials, oversized responses and excess redirects are refused, and
-  metadata is treated as untrusted text. The count of prefetch requests is one
-  per newly copied link; the session cache holds at most 32 URLs. The fetch is
-  not cached across restarts and there is no per-site opt-out yet. Day
+  metadata is treated as untrusted text. Prefetch requests are one per newly
+  copied link plus up to eight visible link rows when the history opens; at most
+  eight run concurrently, and the session cache holds at most 32 URLs. The fetch
+  is not cached across restarts and there is no per-site opt-out yet. Day
   groups and copied times are UTC. Heuristics are not proof of sensitivity;
   pause and private mode are persisted in settings and re-applied before
   capture resumes. Disabling private mode may still capture whatever remains on
