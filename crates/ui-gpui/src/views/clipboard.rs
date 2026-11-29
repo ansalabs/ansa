@@ -135,6 +135,7 @@ pub(crate) struct LinkPreview {
     pub(crate) image: Option<crate::link_preview::PreviewImage>,
     pub(crate) favicon: Option<crate::link_preview::PreviewImage>,
     pub(crate) status: LinkPreviewStatus,
+    pub(crate) retry_after: Option<std::time::Instant>,
 }
 
 impl fmt::Debug for LinkPreview {
@@ -163,12 +164,14 @@ impl LinkPreview {
             image: None,
             favicon: None,
             status: LinkPreviewStatus::Loading,
+            retry_after: None,
         }
     }
 
     pub(crate) fn failed(reason: impl Into<String>) -> Self {
         Self {
             status: LinkPreviewStatus::Failed(reason.into()),
+            retry_after: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
             ..Self::loading()
         }
     }
@@ -192,15 +195,25 @@ pub(crate) struct ClipboardPreview {
     /// Whether the displayed text was capped.
     pub(crate) truncated: bool,
     /// Source application, when known.
-    pub(crate) source: Option<String>,
-    /// Capture time.
-    pub(crate) captured_at: u64,
+    pub(crate) source: Option<ansa_clipboard::SourceApp>,
+    /// Timestamps of copies made in the source app.
+    pub(crate) first_copied_at: u64,
+    pub(crate) last_copied_at: u64,
+    /// Copies of this same history item.
+    pub(crate) copy_count: u64,
     /// Whether the item is pinned.
     pub(crate) pinned: bool,
     /// Network-backed preview for link rows.
     pub(crate) link: Option<LinkPreview>,
-    /// Captured PNG for image rows.
-    pub(crate) image: Option<crate::link_preview::PreviewImage>,
+    /// Display-only thumbnail for image rows.
+    pub(crate) image: ImagePreview,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ImagePreview {
+    Pending,
+    Ready(std::sync::Arc<gpui::RenderImage>),
+    Unavailable,
 }
 
 impl fmt::Debug for ClipboardPreview {
@@ -214,17 +227,10 @@ impl fmt::Debug for ClipboardPreview {
             .field("dimensions", &self.dimensions)
             .field("truncated", &self.truncated)
             .field("source", &self.source)
-            .field("captured_at", &self.captured_at)
+            .field("last_copied_at", &self.last_copied_at)
             .field("link", &self.link)
-            .field("has_image", &self.image.is_some())
+            .field("has_image", &matches!(self.image, ImagePreview::Ready(_)))
             .finish()
-    }
-}
-
-impl ClipboardPreview {
-    /// Human-readable copied time, UTC.
-    pub(crate) fn copied_label(&self, now: u64) -> String {
-        copied_label(self.captured_at, now)
     }
 }
 
@@ -239,7 +245,7 @@ pub(crate) struct ClipboardRow {
     /// Row classification.
     pub(crate) kind: ClipboardKind,
     /// Sanitized source application, when known.
-    pub(crate) source: Option<String>,
+    pub(crate) source: Option<ansa_clipboard::SourceApp>,
     /// Format label such as `text` or `file-list`.
     pub(crate) format: String,
     /// Shape summary such as `42 characters`.
@@ -254,6 +260,11 @@ pub(crate) struct ClipboardRow {
     pub(crate) pinned: bool,
     /// Capture time in seconds, used for recency ordering.
     pub(crate) captured_at: u64,
+    /// Timestamps of copies made in the source app.
+    pub(crate) first_copied_at: u64,
+    pub(crate) last_copied_at: u64,
+    /// Copies of this same history item.
+    pub(crate) copy_count: u64,
 }
 
 impl fmt::Debug for ClipboardRow {
@@ -294,10 +305,7 @@ pub(crate) fn day_label(captured_at: u64, now: u64) -> String {
 /// Compact copied time for the Information panel.
 pub(crate) fn copied_label(captured_at: u64, now: u64) -> String {
     let day = day_label(captured_at, now);
-    match day.as_str() {
-        "Today" | "Yesterday" => format!("{day}, {}", utc_time(captured_at)),
-        _ => format!("{day}, {}", utc_time(captured_at)),
-    }
+    format!("{day}, {}", utc_time(captured_at))
 }
 
 /// A user action the shell should execute against `ClipboardService` or the
@@ -309,8 +317,8 @@ pub(crate) enum ClipboardAction {
         /// Selected item.
         id: u64,
     },
-    /// Paste through the checked transaction, falling back to a copy.
-    Insert {
+    /// Copy the selected item and dismiss the launcher on success.
+    CopyAndClose {
         /// Selected item.
         id: u64,
     },
@@ -368,7 +376,7 @@ pub(crate) struct ClipboardMode {
     locked: bool,
     status: ClipboardStatus,
     type_filter: ClipboardTypeFilter,
-    preview: Option<ClipboardPreview>,
+    preview: Option<Box<ClipboardPreview>>,
     now: u64,
 }
 
@@ -455,12 +463,16 @@ impl ClipboardMode {
 
     /// Full selected-item preview, when loaded by A0.
     pub(crate) fn preview(&self) -> Option<&ClipboardPreview> {
-        self.preview.as_ref()
+        self.preview.as_deref()
+    }
+
+    pub(crate) fn preview_mut(&mut self) -> Option<&mut ClipboardPreview> {
+        self.preview.as_deref_mut()
     }
 
     /// Replace the selected-item preview.
     pub(crate) fn set_preview(&mut self, preview: Option<ClipboardPreview>) {
-        self.preview = preview;
+        self.preview = preview.map(Box::new);
     }
 
     /// Day label for a row at the current UTC time.
@@ -565,11 +577,10 @@ impl ClipboardMode {
         }
     }
 
-    /// Primary activation: paste the selected row through the checked
-    /// transaction (which always copies first).
+    /// Primary activation: copy the selected row and close.
     pub(crate) fn activate(&mut self) -> Option<ClipboardAction> {
         self.selected()
-            .map(|row| ClipboardAction::Insert { id: row.id })
+            .map(|row| ClipboardAction::CopyAndClose { id: row.id })
     }
 
     /// Copy-only action for the selected row.
@@ -630,7 +641,10 @@ impl ClipboardMode {
             }
             let preview = normalize(&row.preview);
             let label = normalize(&row.label);
-            let source = row.source.as_deref().map_or_else(String::new, normalize);
+            let source = row
+                .source
+                .as_ref()
+                .map_or_else(String::new, |source| normalize(source.name()));
             let format = normalize(&row.format);
             let summary = normalize(&row.summary);
             if preview.contains(&query)
@@ -707,6 +721,9 @@ mod tests {
                 .then(|| preview.lines().next().unwrap_or_default().to_owned()),
             pinned,
             captured_at,
+            first_copied_at: captured_at,
+            last_copied_at: captured_at,
+            copy_count: 1,
         }
     }
 
@@ -735,7 +752,10 @@ mod tests {
     #[test]
     fn actions_target_the_selected_row() {
         let mut mode = ClipboardMode::open(vec![row(7, "selected", false, 1)]);
-        assert_eq!(mode.activate(), Some(ClipboardAction::Insert { id: 7 }));
+        assert_eq!(
+            mode.activate(),
+            Some(ClipboardAction::CopyAndClose { id: 7 })
+        );
         assert_eq!(mode.copy_selected(), Some(ClipboardAction::Copy { id: 7 }));
         assert_eq!(
             mode.toggle_pin(),

@@ -1,22 +1,20 @@
-//! Checked Windows clipboard reader.
+//! Checked Windows clipboard reader and image writer.
 //!
 //! This module reads only:
 //!
 //! * the clipboard sequence number (`GetClipboardSequenceNumber`);
 //! * `CF_UNICODETEXT`;
 //! * `CF_HDROP` through `DragQueryFileW`;
+//! * registered `PNG`, `CF_DIBV5` and `CF_DIB` image data;
 //! * the producer exclusion markers `CanIncludeInClipboardHistory`,
 //!   `CanUploadToCloudClipboard`, `Clipboard Viewer Ignore` and
 //!   `ExcludeClipboardContentFromMonitorProcessing`;
-//! * the best-effort clipboard owner process image name for attribution.
+//! * the best-effort clipboard owner process, with a Snipping Tool package
+//!   metadata fallback for images published through a system broker.
 //!
-//! It never writes, clears or restores the clipboard, never injects input and
-//! never calls `EmptyClipboard`. `OpenClipboard` is retried a bounded number of
+//! Reading never writes or clears the clipboard. `OpenClipboard` is retried a bounded number of
 //! times and a scoped guard calls `CloseClipboard` on every path, including
 //! errors and panics.
-//!
-//! Images are reported as [`crate::filter::SnapshotContent::Image`] with a
-//! reason; image capture is not implemented.
 //!
 //! ## Bounds
 //!
@@ -82,8 +80,46 @@ pub const OPEN_RETRY_DELAY_MS: u64 = 10;
 /// Callers must still run the snapshot through
 /// [`crate::filter::evaluate`] before persisting anything.
 #[cfg(windows)]
-pub fn read_clipboard_snapshot() -> Result<ClipboardSnapshot, ClipboardError> {
-    imp::read()
+pub(crate) fn read_clipboard_snapshot(
+    policy: Option<&crate::CapturePolicy>,
+) -> Result<ClipboardSnapshot, ClipboardError> {
+    imp::read(policy)
+}
+
+#[cfg(windows)]
+pub(crate) fn sequence() -> u64 {
+    imp::sequence()
+}
+
+/// Restore a history image through Win32 using the launcher's live HWND.
+#[cfg(windows)]
+pub fn write_clipboard_image(
+    owner: std::num::NonZeroIsize,
+    bytes: &[u8],
+    encoding: crate::ImageEncoding,
+) -> Result<(), ClipboardError> {
+    imp::write_image(owner.get() as *mut std::ffi::c_void, bytes, encoding)
+}
+
+/// Write a history text item with the same history-exclusion marker as images.
+#[cfg(windows)]
+pub fn write_clipboard_text(
+    owner: std::num::NonZeroIsize,
+    text: &str,
+) -> Result<(), ClipboardError> {
+    imp::write_text(owner.get() as *mut std::ffi::c_void, text)
+}
+
+/// Resolve an icon source for a process previously observed in this session.
+#[cfg(windows)]
+pub fn clipboard_source_icon(app: &crate::SourceApp) -> Option<String> {
+    imp::source_icon(app)
+}
+
+/// Whether a clipboard source is Windows Snipping Tool or its capture host.
+#[cfg(windows)]
+pub fn is_snipping_tool_source(app: &crate::SourceApp) -> bool {
+    imp::is_snipping_source(app.name())
 }
 
 #[cfg(any(windows, test))]
@@ -129,8 +165,9 @@ fn utf16_to_string(units: &[u16]) -> Result<String, ClipboardError> {
 
 #[cfg(windows)]
 mod imp {
+    use std::collections::VecDeque;
     use std::ffi::c_void;
-    use std::path::Path;
+    use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
     use super::{
@@ -139,29 +176,35 @@ mod imp {
     };
     use crate::content::wipe_utf16;
     use crate::error::ClipboardError;
-    use crate::filter::{ClipboardSnapshot, ExclusionMarkers, SnapshotContent};
+    use crate::filter::{ClipboardSnapshot, ExclusionMarkers, SnapshotContent, marker_rejection};
     use crate::model::{SourceApp, SourceConfidence};
+    use crate::{CapturePolicy, ImageEncoding, model::MAX_IMAGE_BYTES};
 
     const CF_DIB: u32 = 8;
     const CF_UNICODETEXT: u32 = 13;
     const CF_HDROP: u32 = 15;
     const CF_DIBV5: u32 = 17;
     const MAX_TEXT_UNITS: usize = MAX_TEXT_BYTES / 2;
-    const MAX_IMAGE_DIB_BYTES: usize = 32 * 1024 * 1024;
-    const MAX_IMAGE_PNG_BYTES: usize = 900 * 1024;
-    const MAX_IMAGE_EDGE: u32 = 1280;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const MONITOR_EXCLUSION: &str = "ExcludeClipboardContentFromMonitorProcessing";
     const MAX_ATTRIBUTION_PATH_UNITS: u32 = 32_768;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const DRAG_QUERY_FILE_COUNT: u32 = u32::MAX;
+    static SOURCE_ICONS: Mutex<VecDeque<(SourceApp, String)>> = Mutex::new(VecDeque::new());
+    static SNIPPING_ICON: OnceLock<Option<String>> = OnceLock::new();
+    const SNIPPING_PACKAGE: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe";
 
     #[link(name = "user32")]
     unsafe extern "system" {
         fn OpenClipboard(owner: *mut c_void) -> i32;
         fn CloseClipboard() -> i32;
         fn GetClipboardSequenceNumber() -> u32;
+        fn EnumClipboardFormats(format: u32) -> u32;
         fn IsClipboardFormatAvailable(format: u32) -> i32;
         fn RegisterClipboardFormatW(name: *const u16) -> u32;
         fn GetClipboardData(format: u32) -> *mut c_void;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
         fn GetClipboardOwner() -> *mut c_void;
         fn GetWindowThreadProcessId(window: *mut c_void, process_id: *mut u32) -> u32;
     }
@@ -171,6 +214,8 @@ mod imp {
         fn GlobalLock(handle: *mut c_void) -> *mut c_void;
         fn GlobalUnlock(handle: *mut c_void) -> i32;
         fn GlobalSize(handle: *mut c_void) -> usize;
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalFree(handle: *mut c_void) -> *mut c_void;
         fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> *mut c_void;
         fn CloseHandle(handle: *mut c_void) -> i32;
         fn QueryFullProcessImageNameW(
@@ -191,11 +236,11 @@ mod imp {
     struct ClipboardGuard;
 
     impl ClipboardGuard {
-        fn open() -> Result<Self, ClipboardError> {
+        fn open(owner: *mut c_void) -> Result<Self, ClipboardError> {
             for attempt in 0..MAX_OPEN_ATTEMPTS {
-                // SAFETY: a null owner asks for a read-only open of the shared
-                // clipboard. No pointer is dereferenced.
-                if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+                // SAFETY: `owner` is null for reads or a window handle for
+                // writes. Windows validates the handle.
+                if unsafe { OpenClipboard(owner) } != 0 {
                     return Ok(Self);
                 }
                 if attempt + 1 < MAX_OPEN_ATTEMPTS {
@@ -218,40 +263,68 @@ mod imp {
         }
     }
 
-    pub(super) fn read() -> Result<ClipboardSnapshot, ClipboardError> {
-        let guard = ClipboardGuard::open()?;
+    pub(super) fn sequence() -> u64 {
+        // SAFETY: this reads a system counter and takes no arguments.
+        u64::from(unsafe { GetClipboardSequenceNumber() })
+    }
+
+    pub(super) fn read(
+        policy: Option<&CapturePolicy>,
+    ) -> Result<ClipboardSnapshot, ClipboardError> {
+        let guard = ClipboardGuard::open(std::ptr::null_mut())?;
 
         // SAFETY: GetClipboardSequenceNumber takes no arguments and only reads
         // a process-wide counter.
-        let sequence = u64::from(unsafe { GetClipboardSequenceNumber() });
+        let sequence = sequence();
 
         let markers = ExclusionMarkers {
             can_include_in_history: boolean_marker("CanIncludeInClipboardHistory"),
             can_upload_to_cloud: boolean_marker("CanUploadToCloudClipboard"),
             viewer_ignore: marker_is_present("Clipboard Viewer Ignore"),
-            exclude_from_monitor_processing: marker_is_present(
-                "ExcludeClipboardContentFromMonitorProcessing",
-            ),
+            exclude_from_monitor_processing: marker_is_present(MONITOR_EXCLUSION),
         };
+        if policy.is_some_and(|policy| marker_rejection(&markers, policy).is_some()) {
+            let mut snapshot = ClipboardSnapshot::text(sequence, "");
+            snapshot.markers = markers;
+            return Ok(snapshot);
+        }
         let attribution = attribution();
+        let mut image_formats = [
+            (registered_format("PNG"), ImageEncoding::Png, "image/png"),
+            (CF_DIBV5, ImageEncoding::DibV5, "image/bmp"),
+            (CF_DIB, ImageEncoding::Dib, "image/bmp"),
+        ];
+        // Win32 lists a native bitmap format before its synthesized variants.
+        // Keep the native bytes rather than converting DIB to DIBV5 (or vice versa).
+        if first_bitmap_format() == Some(CF_DIB) {
+            image_formats.swap(1, 2);
+        }
+        let offered_types = image_formats
+            .iter()
+            .filter(|(format, _, _)| format_available(*format))
+            .map(|(_, _, mime)| (*mime).to_owned())
+            .collect();
         let (content, mime_type, truncated) = if let Some((paths, truncated)) = read_file_list()? {
             (
                 SnapshotContent::FileList(paths),
                 Some("application/x-windows-file-list"),
                 truncated,
             )
-        } else if let Some((png, width, height)) = read_image()? {
-            (
-                SnapshotContent::ImageData { png, width, height },
-                Some("image/png"),
-                false,
-            )
+        } else if let Some((image, mime)) =
+            image_formats.iter().find_map(|&(format, encoding, mime)| {
+                read_image(format, encoding).map(|image| (image, mime))
+            })
+        {
+            (image, Some(mime), false)
         } else if let Some((text, truncated)) = read_text()? {
             (SnapshotContent::Text(text), Some("text/plain"), truncated)
-        } else if image_is_available() {
+        } else if image_formats
+            .iter()
+            .any(|(format, _, _)| format_available(*format))
+        {
             (
                 SnapshotContent::Image {
-                    reason: "the image format could not be decoded".to_owned(),
+                    reason: "no supported image representation within the capture limit".to_owned(),
                 },
                 Some("image/bmp"),
                 false,
@@ -261,9 +334,18 @@ mod imp {
         };
 
         // Close the clipboard before constructing the result so no handle
-        // escapes this function.
+        // escapes this function. The snapshot keeps the sequence observed while
+        // it was open; a separate observation guards the package-metadata query.
+        let reopened_sequence = self::sequence();
         drop(guard);
 
+        let attribution = if matches!(content, SnapshotContent::ImageData { .. })
+            && is_snipping_image(attribution.as_ref().map(|(app, _)| app), reopened_sequence)
+        {
+            SourceApp::new(SNIPPING_PACKAGE).map(|app| (app, SourceConfidence::Probable))
+        } else {
+            attribution
+        };
         let mut snapshot = ClipboardSnapshot {
             sequence,
             content,
@@ -271,7 +353,7 @@ mod imp {
             source: None,
             confidence: SourceConfidence::Unknown,
             mime_type: mime_type.map(str::to_owned),
-            offered_types: Vec::new(),
+            offered_types,
             truncated,
         };
         if let Some((source, confidence)) = attribution {
@@ -282,6 +364,12 @@ mod imp {
 
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn registered_format(name: &str) -> u32 {
+        let wide = wide(name);
+        // SAFETY: the UTF-16 buffer is NUL-terminated and lives for the call.
+        unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
     }
 
     fn marker_is_present(name: &str) -> bool {
@@ -436,117 +524,215 @@ mod imp {
         Ok(Some((paths, truncated)))
     }
 
-    fn image_is_available() -> bool {
+    fn format_available(format: u32) -> bool {
         // SAFETY: clipboard format ids are plain scalar arguments.
-        unsafe {
-            IsClipboardFormatAvailable(CF_DIB) != 0 || IsClipboardFormatAvailable(CF_DIBV5) != 0
+        format != 0 && unsafe { IsClipboardFormatAvailable(format) } != 0
+    }
+
+    fn first_bitmap_format() -> Option<u32> {
+        let mut format = 0;
+        loop {
+            // SAFETY: the clipboard is open; each call uses the previous ID.
+            format = unsafe { EnumClipboardFormats(format) };
+            match format {
+                0 => return None,
+                CF_DIB | CF_DIBV5 => return Some(format),
+                _ => {}
+            }
         }
     }
 
-    /// Read a CF_DIB/CF_DIBV5 image and convert it to a bounded PNG.
-    fn read_image() -> Result<Option<(Vec<u8>, u32, u32)>, ClipboardError> {
-        // SAFETY: clipboard format ids are plain scalar arguments.
-        let format = if unsafe { IsClipboardFormatAvailable(CF_DIBV5) } != 0 {
-            CF_DIBV5
-        } else if unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0 {
-            CF_DIB
-        } else {
-            return Ok(None);
-        };
+    fn read_image(format: u32, encoding: ImageEncoding) -> Option<SnapshotContent> {
+        if !format_available(format) {
+            return None;
+        }
         // SAFETY: the clipboard is open and the format is available.
         let handle = unsafe { GetClipboardData(format) };
         if handle.is_null() {
-            return Ok(None);
+            return None;
         }
         // SAFETY: the handle is a valid clipboard memory handle.
         let size = unsafe { GlobalSize(handle) };
-        if !(40..=MAX_IMAGE_DIB_BYTES).contains(&size) {
-            return Ok(None);
+        if !(1..=MAX_IMAGE_BYTES).contains(&size) {
+            return None;
         }
         // SAFETY: GlobalLock returns a readable pointer for `size` bytes, or null.
         let pointer = unsafe { GlobalLock(handle) };
         if pointer.is_null() {
-            return Ok(None);
+            return None;
         }
         // SAFETY: the lock covers `size` bytes for the duration of this copy.
-        let mut dib = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) }.to_vec();
+        let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) };
+        let bytes = if encoding == ImageEncoding::Png {
+            bytes
+                .get(..png_payload_len(bytes).unwrap_or(0))
+                .unwrap_or_default()
+        } else {
+            bytes
+        };
+        let image = encoding
+            .dimensions(bytes)
+            .map(|(width, height)| SnapshotContent::ImageData {
+                bytes: bytes.to_vec(),
+                encoding,
+                width,
+                height,
+            });
         // SAFETY: paired with the successful GlobalLock above.
         let _ = unsafe { GlobalUnlock(handle) };
 
-        let converted = dib_to_bmp(&dib).and_then(|bmp| {
-            let image = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp).ok()?;
-            encode_png(image)
-        });
-        crate::content::wipe_bytes(&mut dib);
-        Ok(converted)
+        image
     }
 
-    pub(super) fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
-        let header_size = u32::from_le_bytes(dib.get(0..4)?.try_into().ok()?) as usize;
-        if !(40..=dib.len()).contains(&header_size) {
-            return None;
-        }
-        let bit_count = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
-        let compression = u32::from_le_bytes(dib.get(16..20)?.try_into().ok()?);
-        let colors_used = u32::from_le_bytes(dib.get(32..36)?.try_into().ok()?);
-        let palette_bytes = if bit_count <= 8 {
-            let colors = if colors_used == 0 {
-                1usize << bit_count
-            } else {
-                colors_used as usize
-            };
-            colors.checked_mul(4)?
-        } else {
-            0
-        };
-        let masks = if header_size == 40 && compression == 3 {
-            12
-        } else {
-            0
-        };
-        let offset = 14usize
-            .checked_add(header_size)?
-            .checked_add(palette_bytes)?
-            .checked_add(masks)?;
-        if offset > 14 + dib.len() {
-            return None;
-        }
-        let file_size = u32::try_from(14 + dib.len()).ok()?;
-        let offset = u32::try_from(offset).ok()?;
-        let mut bmp = Vec::with_capacity(14 + dib.len());
-        bmp.extend_from_slice(b"BM");
-        bmp.extend_from_slice(&file_size.to_le_bytes());
-        bmp.extend_from_slice(&0u16.to_le_bytes());
-        bmp.extend_from_slice(&0u16.to_le_bytes());
-        bmp.extend_from_slice(&offset.to_le_bytes());
-        bmp.extend_from_slice(dib);
-        Some(bmp)
-    }
-
-    fn encode_png(mut image: image::DynamicImage) -> Option<(Vec<u8>, u32, u32)> {
-        if image.width() > MAX_IMAGE_EDGE || image.height() > MAX_IMAGE_EDGE {
-            image = image.resize(
-                MAX_IMAGE_EDGE,
-                MAX_IMAGE_EDGE,
-                image::imageops::FilterType::Lanczos3,
-            );
-        }
+    // GlobalSize may include allocator padding. Keep the PNG through IEND.
+    pub(super) fn png_payload_len(mut bytes: &[u8]) -> Option<usize> {
+        let total = bytes.len();
+        bytes = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
         loop {
-            let (width, height) = (image.width(), image.height());
-            if width == 0 || height == 0 {
-                return None;
+            let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+            let kind = bytes.get(4..8)?;
+            bytes = bytes.get(size.checked_add(12)?..)?;
+            if kind == b"IEND" {
+                return (size == 0).then_some(total - bytes.len());
             }
-            let mut png = Vec::new();
-            image
-                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-                .ok()?;
-            if png.len() <= MAX_IMAGE_PNG_BYTES || width <= 64 || height <= 64 {
-                return Some((png, width, height));
-            }
-            let width = (width * 3 / 4).max(64);
-            let height = (height * 3 / 4).max(64);
-            image = image.resize(width, height, image::imageops::FilterType::Lanczos3);
         }
+    }
+
+    struct ClipboardMemory(*mut c_void);
+
+    impl ClipboardMemory {
+        fn new(bytes: &[u8]) -> Result<Self, ClipboardError> {
+            // SAFETY: a movable global block is required by SetClipboardData.
+            let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+            if memory.is_null() {
+                return Err(native("GlobalAlloc"));
+            }
+            let memory = Self(memory);
+            // SAFETY: the block is owned by this guard and holds bytes.len() bytes.
+            let pointer = unsafe { GlobalLock(memory.0) };
+            if pointer.is_null() {
+                return Err(native("GlobalLock"));
+            }
+            // SAFETY: the fresh block is locked and does not alias `bytes`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
+                GlobalUnlock(memory.0);
+            }
+            Ok(memory)
+        }
+
+        fn publish(mut self, format: u32) -> Result<(), ClipboardError> {
+            // SAFETY: the clipboard is open for writing and the block is unlocked.
+            if unsafe { SetClipboardData(format, self.0) }.is_null() {
+                return Err(native("SetClipboardData"));
+            }
+            self.0 = std::ptr::null_mut();
+            Ok(())
+        }
+    }
+
+    impl Drop for ClipboardMemory {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: Windows did not take ownership of this block.
+                unsafe { GlobalFree(self.0) };
+            }
+        }
+    }
+
+    pub(super) fn write_image(
+        owner: *mut c_void,
+        bytes: &[u8],
+        encoding: ImageEncoding,
+    ) -> Result<(), ClipboardError> {
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+            return Err(ClipboardError::InvalidArgument {
+                reason: "clipboard image is empty or exceeds the image limit",
+            });
+        }
+        let format = match encoding {
+            ImageEncoding::Png => registered_format("PNG"),
+            ImageEncoding::Dib => CF_DIB,
+            ImageEncoding::DibV5 => CF_DIBV5,
+        };
+        let fallback = (encoding == ImageEncoding::Png)
+            .then(|| png_as_dib_v5(bytes))
+            .flatten()
+            .and_then(|mut dib| {
+                let memory = ClipboardMemory::new(&dib).ok();
+                crate::content::wipe_bytes(&mut dib);
+                memory
+            });
+        write_payload(owner, format, bytes, fallback)
+    }
+
+    pub(super) fn write_text(owner: *mut c_void, text: &str) -> Result<(), ClipboardError> {
+        let mut bytes: Vec<u8> = text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let result = write_payload(owner, CF_UNICODETEXT, &bytes, None);
+        crate::content::wipe_bytes(&mut bytes);
+        result
+    }
+
+    fn write_payload(
+        owner: *mut c_void,
+        format: u32,
+        bytes: &[u8],
+        fallback: Option<ClipboardMemory>,
+    ) -> Result<(), ClipboardError> {
+        let exclusion_format = registered_format(MONITOR_EXCLUSION);
+        if format == 0 || exclusion_format == 0 {
+            return Err(native("RegisterClipboardFormatW"));
+        }
+        let original = ClipboardMemory::new(bytes)?;
+        let exclusion = ClipboardMemory::new(&[0; 4])?;
+        let _guard = ClipboardGuard::open(owner)?;
+        // SAFETY: the guard holds an open clipboard with a non-null owner.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(native("EmptyClipboard"));
+        }
+        exclusion.publish(exclusion_format)?;
+        original.publish(format)?;
+        if let Some(fallback) = fallback {
+            // The original is already available even if the optional
+            // representation for bitmap-only consumers fails.
+            let _ = fallback.publish(CF_DIBV5);
+        }
+        Ok(())
+    }
+
+    pub(super) fn png_as_dib_v5(bytes: &[u8]) -> Option<Vec<u8>> {
+        let image = ImageEncoding::Png.decode(bytes)?.into_rgba8();
+        const HEADER_BYTES: usize = 124;
+        let size = image.as_raw().len();
+        if size > MAX_IMAGE_BYTES - HEADER_BYTES {
+            return None;
+        }
+        let mut dib = Vec::with_capacity(HEADER_BYTES + size);
+        dib.resize(HEADER_BYTES, 0);
+        dib[0..4].copy_from_slice(&(HEADER_BYTES as u32).to_le_bytes());
+        dib[4..8].copy_from_slice(&image.width().to_le_bytes());
+        dib[8..12].copy_from_slice(&(-(image.height() as i32)).to_le_bytes()); // top-down
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // planes
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        dib[20..24].copy_from_slice(&(size as u32).to_le_bytes());
+        dib[40..44].copy_from_slice(&0x00ff0000u32.to_le_bytes()); // red
+        dib[44..48].copy_from_slice(&0x0000ff00u32.to_le_bytes()); // green
+        dib[48..52].copy_from_slice(&0x000000ffu32.to_le_bytes()); // blue
+        dib[52..56].copy_from_slice(&0xff000000u32.to_le_bytes()); // alpha
+        dib[56..60].copy_from_slice(&0x73524742u32.to_le_bytes()); // LCS_sRGB
+        dib[108..112].copy_from_slice(&4u32.to_le_bytes()); // LCS_GM_IMAGES
+        let mut rgba = image.into_raw();
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        dib.extend_from_slice(&rgba);
+        crate::content::wipe_bytes(&mut rgba);
+        Some(dib)
     }
 
     fn attribution() -> Option<(SourceApp, SourceConfidence)> {
@@ -583,9 +769,152 @@ mod imp {
         buffer.truncate(size as usize);
 
         let path = String::from_utf16_lossy(&buffer);
-        let stem = Path::new(&path).file_stem()?.to_str()?;
-        let app = SourceApp::new(stem)?;
+        let app = SourceApp::windows_executable(&path)?;
+        if let Ok(mut icons) = SOURCE_ICONS.lock() {
+            icons.retain(|(source, _)| !source.same_application(&app));
+            if icons.len() == 64 {
+                icons.pop_front();
+            }
+            icons.push_back((app.clone(), path));
+        }
         Some((app, SourceConfidence::Probable))
+    }
+
+    pub(super) fn source_icon(app: &SourceApp) -> Option<String> {
+        let observed = SOURCE_ICONS
+            .lock()
+            .ok()?
+            .iter()
+            .find_map(|(source, path)| source.same_application(app).then(|| path.clone()));
+        observed.or_else(|| {
+            if is_snipping_source(app.name()) {
+                SNIPPING_ICON.get_or_init(installed_snipping_icon).clone()
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(super) fn is_snipping_source(name: &str) -> bool {
+        [
+            SNIPPING_PACKAGE,
+            "SnippingTool",
+            "ScreenSketch",
+            "ScreenClippingHost",
+        ]
+        .iter()
+        .any(|source| name.eq_ignore_ascii_case(source))
+    }
+
+    fn is_snipping_image(owner: Option<&SourceApp>, observed_sequence: u64) -> bool {
+        if owner.is_some_and(|app| is_snipping_source(app.name())) {
+            return true;
+        }
+        // OLE may flush the Snipping Tool data object through a system host.
+        // Query WinRT metadata only for ownerless or broker-owned offers.
+        let is_concrete_app = owner.is_some_and(|app| {
+            ![
+                "explorer",
+                "RuntimeBroker",
+                "dllhost",
+                "svchost",
+                "ApplicationFrameHost",
+                "ShellExperienceHost",
+                "CapturePicker",
+            ]
+            .iter()
+            .any(|broker| app.name().eq_ignore_ascii_case(broker))
+        });
+        if is_concrete_app || observed_sequence == 0 || sequence() != observed_sequence {
+            return false;
+        }
+        let is_snip = winrt_snipping_source();
+        is_snip && sequence() == observed_sequence
+    }
+
+    fn winrt_snipping_source() -> bool {
+        use windows::ApplicationModel::DataTransfer::Clipboard;
+        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+
+        // SAFETY: initialization is thread-local. Only balance it on success;
+        // an existing incompatible apartment can still make the query. MTA is
+        // used so a worker thread does not need a message pump for the call.
+        let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+        let is_snip = Clipboard::GetContent()
+            .and_then(|content| content.Properties())
+            .is_ok_and(|properties| {
+                let family = properties.PackageFamilyName().unwrap_or_default();
+                family
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(SNIPPING_PACKAGE)
+                    || (family.is_empty()
+                        && properties.ApplicationName().is_ok_and(|name| {
+                            name.to_string_lossy().eq_ignore_ascii_case("Snipping Tool")
+                        }))
+            });
+        if initialized {
+            // SAFETY: balances the successful RoInitialize on this thread.
+            unsafe { RoUninitialize() };
+        }
+        is_snip
+    }
+
+    pub(super) fn installed_snipping_icon() -> Option<String> {
+        use windows::Win32::Storage::Packaging::Appx::{
+            GetPackagePathByFullName, GetPackagesByPackageFamily,
+        };
+        use windows::core::{PCWSTR, PWSTR};
+
+        let family = wide(SNIPPING_PACKAGE);
+        let mut names = [PWSTR::null(); 16];
+        let mut names_buffer = [0u16; 4096];
+        let mut count = names.len() as u32;
+        let mut length = names_buffer.len() as u32;
+        // SAFETY: both arrays are writable to their supplied capacities. The
+        // returned names point into names_buffer, which remains in scope.
+        let result = unsafe {
+            GetPackagesByPackageFamily(
+                PCWSTR(family.as_ptr()),
+                &mut count,
+                Some(names.as_mut_ptr()),
+                &mut length,
+                Some(PWSTR(names_buffer.as_mut_ptr())),
+            )
+        };
+        if result.0 == 0 {
+            for name in names.get(..count as usize)? {
+                let mut path = [0u16; 1024];
+                let mut length = path.len() as u32;
+                // SAFETY: `name` was returned by AppModel and `path` is
+                // writable to the supplied length.
+                if unsafe {
+                    GetPackagePathByFullName(
+                        PCWSTR(name.0),
+                        &mut length,
+                        Some(PWSTR(path.as_mut_ptr())),
+                    )
+                }
+                .0 != 0
+                {
+                    continue;
+                }
+                let end = path.iter().position(|unit| *unit == 0)?;
+                let root = std::path::PathBuf::from(String::from_utf16_lossy(&path[..end]));
+                let executable = root.join("SnippingTool").join("SnippingTool.exe");
+                if executable.is_file() {
+                    return executable.to_str().map(str::to_owned);
+                }
+            }
+        }
+        let executable = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)?
+            .join("System32")
+            .join("SnippingTool.exe");
+        if executable.is_file() {
+            executable.to_str().map(str::to_owned)
+        } else {
+            None
+        }
     }
 
     fn native(operation: &'static str) -> ClipboardError {
@@ -622,6 +951,33 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn recognises_snipping_tool_and_its_windows_capture_host() {
+        for name in [
+            "SnippingTool",
+            "ScreenSketch",
+            "ScreenClippingHost",
+            "Microsoft.ScreenSketch_8wekyb3d8bbwe",
+        ] {
+            assert!(is_snipping_tool_source(
+                &crate::SourceApp::new(name).unwrap()
+            ));
+        }
+        assert!(!is_snipping_tool_source(
+            &crate::SourceApp::new("Paint").unwrap()
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Snipping Tool to be installed for the current Windows user"]
+    fn resolves_installed_snipping_tool_icon_source() {
+        let path = imp::installed_snipping_icon().expect("Snipping Tool executable");
+        assert!(std::path::Path::new(&path).is_file());
+        assert!(path.ends_with("SnippingTool.exe"));
+    }
+
+    #[cfg(windows)]
+    #[test]
     #[ignore = "reads the real clipboard; run manually on a test machine"]
     fn real_clipboard_read_does_not_modify_it() {
         // This is intentionally ignored: an automated test must not inspect a
@@ -629,7 +985,7 @@ mod tests {
         // reading and never EmptyClipboard/SetClipboardData. Run with
         // --ignored on a test workstation; Debug output contains marker
         // booleans and shape metadata, never clipboard text.
-        match read_clipboard_snapshot() {
+        match read_clipboard_snapshot(None) {
             Ok(snapshot) => println!("{snapshot:?}"),
             Err(error) => println!("clipboard read returned: {error}"),
         }
@@ -673,7 +1029,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn dib_is_wrapped_as_a_decodable_bmp() {
+    fn dib_is_decodable_without_a_file_header() {
         let width = 2i32;
         let height = 2i32;
         let row_bytes = (width as usize * 24).div_ceil(32) * 4;
@@ -684,14 +1040,27 @@ mod tests {
         dib[8..12].copy_from_slice(&height.to_le_bytes());
         dib[12..14].copy_from_slice(&1u16.to_le_bytes());
         dib[14..16].copy_from_slice(&24u16.to_le_bytes());
-        let bmp = super::imp::dib_to_bmp(&dib).expect("wrap DIB");
-        assert_eq!(&bmp[..2], b"BM");
-        assert_eq!(
-            u32::from_le_bytes(bmp[10..14].try_into().expect("offset")),
-            54
-        );
-        let decoded = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
-            .expect("decode wrapped DIB");
+        let decoded = crate::ImageEncoding::Dib.decode(&dib).expect("decode DIB");
         assert_eq!((decoded.width(), decoded.height()), (2, 2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn png_copy_keeps_the_original_and_generates_a_full_size_bitmap_fallback() {
+        let rgba = image::RgbaImage::from_fn(2, 3, |x, y| {
+            image::Rgba([x as u8 * 126, y as u8 * 80, 27, 119])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(rgba.clone())
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut padded = png.into_inner();
+        let original_len = padded.len();
+        padded.extend_from_slice(&[0; 8]);
+        assert_eq!(imp::png_payload_len(&padded), Some(original_len));
+
+        let bitmap = imp::png_as_dib_v5(&padded[..original_len]).expect("bitmap fallback");
+        let decoded = crate::ImageEncoding::DibV5.decode(&bitmap).unwrap();
+        assert_eq!(decoded.into_rgba8(), rgba);
     }
 }

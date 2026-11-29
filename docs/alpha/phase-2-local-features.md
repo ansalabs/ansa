@@ -136,8 +136,10 @@ generic feature list:
   date groups, per-type icons, single-line ellipsized labels, pin marker and a
   clear selection highlight.
 - Right pane: selected-item preview above an Information section with aligned
-  Source (when known), Type, Characters, Words, Dimensions (when known), URL
-  (links) and Copied rows.
+  Source, Type, Characters, Words, Dimensions (when known), URL (links) and
+  copied-time rows. Source shows the app's display name and icon; Windows broker
+  processes such as `RuntimeBroker` are not shown as the source, so those rows
+  use only the generic window icon.
 - Text: document icon, wrapping monospace preview, exact metadata character
   count and a word count over the bounded preview (64 KiB cap).
 - Link: detected locally from an `http(s)://` first line. Selecting a link
@@ -153,20 +155,29 @@ generic feature list:
   history is never fetched. Public HTTP(S) hosts and ports only; private,
   loopback and link-local targets are refused on the initial request and on
   every redirect. Timeout, redirects, HTML size and image size are bounded;
-  images are decoded, resized to at most 512 px and re-encoded as PNG before
+  the HTML read stops at the end of the head when present, and OpenGraph artwork
+  can appear before the favicon. Images are resized to at most 512 px before
   rendering. DNS rebinding and hostile metadata remain residual risks; treat
   all fetched strings as untrusted display text. Results are cached in memory
   for the session only.
-- Image: Windows now reads CF_DIB/CF_DIBV5, converts the DIB to PNG, bounds the
-  decoded edge to 1280 px, re-encodes until it fits the sealed item budget and
-  stores the exact pixel dimensions. The card shows `Image (W×H)` in the list,
-  a centered fitted preview without cropping, and Dimensions in Information.
-  Copy (and Enter) writes the PNG back to the OS clipboard through `arboard`;
-  automatic image insertion is not implemented, so Enter reports copy-and-paste
-  manually. macOS/Linux image capture is still unsupported.
-- Footer: `Clipboard History`, `Paste ↵` and `Actions Ctrl+K`.
-- Keyboard: Up/Down update the preview, Enter pastes, Esc closes the overlay or
-  leaves the mode; Ctrl+K opens a keyboard action menu (Paste, Copy, Pin,
+- Image: Windows seals the original registered PNG, CF_DIB, or CF_DIBV5
+  representation with its original dimensions. Snipping Tool captures that
+  arrive through a system broker are attributed to `Microsoft.ScreenSketch`
+  using the clipboard package family name. Only the fitted preview is resized
+  (at most 1280 px on its longest side). A background worker opens and
+  decodes the original, prewarming three recent images and keeping up to six
+  thumbnails in memory. Copy and Enter restore the stored representation via Win32.
+  Original images count toward the history quota (40 MiB per image, 64 MiB
+  total by default on Windows; volatile storage has a lower encoded budget).
+  Oversized images are skipped. Earlier downscaled PNG entries still work,
+  but their original pixels are unavailable.
+- Footer: `Clipboard History`, `Copy and Close ↵` and `Actions Ctrl+K`.
+- Keyboard: Up/Down update the preview, Enter copies and dismisses the
+  launcher, and Esc closes the overlay or leaves the mode. Copying from history
+  moves the existing row to the top. Repeated copies of identical content from
+  the same identified app share a row and show **Times copied**, **Last copied**
+  and **First copied**. Ctrl+K opens
+  a keyboard action menu (Copy and Close, Copy, Pin,
   Delete, Clear, Pause, Private, Filter, Refresh). The dropdown is also
   clickable.
 
@@ -180,27 +191,21 @@ unsupported, and image insertion is not implemented on any platform.
 Checked `github.com/Xoshbin/asyar` (MIT/Apache-2.0) for its image clipboard
 approach. Relevant differences:
 
-- Asyar reads/writes images through `arboard` on every platform, so its capture
-  and copy paths are cross-platform. Ansa currently uses a reviewed Windows
-  `CF_DIB`/`CF_DIBV5` decoder for capture and now uses `arboard` only for image
-  copy.
+- Asyar uses `arboard` for cross-platform image access. Ansa uses Win32
+  for image capture and copy.
 - Asyar's clipboard plugin writes every image to an app-data PNG file keyed by
   a hash, then moves it to a per-item cache file and stores that path in the
-  history row. Ansa keeps the bounded PNG inside the vault-sealed history
+  history row. Ansa keeps the original image inside the vault-sealed history
   envelope instead; there is no plaintext image file or path in metadata.
 - Asyar loads the image asynchronously from the file into a blob URL and shows
-  a loading state. Ansa decrypts the bounded PNG during selection and renders
-  it directly; the sealed item cap keeps that bounded, but it is synchronous.
+  a loading state. Ansa decrypts the selected original and generates a bounded
+  thumbnail for display.
 - Asyar prefers file references over image data because macOS screenshot tools
   often place a file reference on the pasteboard. Ansa also checks file lists
   before images and before text.
 - Asyar records image dimensions and byte size in metadata and renders
   `object-contain` with a rounded border; Ansa records dimensions, labels rows
   `Image (W×H)` and fits the preview without cropping.
-
-The adopted pieces are `arboard` for image copy, exact dimensions, image-only
-preview cards when artwork exists, and file-list precedence. The sealed-payload
-storage and Windows DIB capture remain deliberate Ansa choices.
 
 ## First dogfood follow-up (28 November)
 

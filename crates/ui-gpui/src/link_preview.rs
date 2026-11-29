@@ -28,7 +28,7 @@ const MAX_URL_CHARS: usize = 2048;
 /// A decoded, bounded PNG preview image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewImage {
-    pub png: Vec<u8>,
+    pub source: std::sync::Arc<gpui::Image>,
     pub width: u32,
     pub height: u32,
 }
@@ -47,6 +47,7 @@ pub struct LinkMetadata {
 pub struct LinkImages {
     pub image: Option<PreviewImage>,
     pub favicon: Option<PreviewImage>,
+    pub artwork_failed: bool,
 }
 
 /// Progressive result: text first, images second.
@@ -271,7 +272,7 @@ fn link_icon_href(html: &str) -> Option<String> {
     apple
 }
 
-fn fetch_html(client: &Client, url: &Url) -> Result<String, String> {
+fn fetch_html(client: &Client, url: &Url) -> Result<(Url, String), String> {
     let response = client
         .get(url.as_str())
         .header(
@@ -283,17 +284,33 @@ fn fetch_html(client: &Client, url: &Url) -> Result<String, String> {
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status()));
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_HTML_BYTES)
-    {
-        return Err("page is too large to preview".to_owned());
-    }
+    let final_url = response.url().clone();
+    // Repo README and other page body content can be large. The head is
+    // usually near the start, so inspect only the bounded prefix.
+    let body = read_html_head(response).map_err(|error| format!("read failed: {error}"))?;
+    Ok((final_url, body))
+}
+
+fn read_html_head(reader: impl Read) -> std::io::Result<String> {
+    const HEAD_END: &[u8] = b"</head>";
+    let mut reader = reader.take(MAX_HTML_BYTES);
     let mut body = Vec::new();
-    response
-        .take(MAX_HTML_BYTES)
-        .read_to_end(&mut body)
-        .map_err(|error| format!("read failed: {error}"))?;
+    let mut chunk = [0; 8192];
+    loop {
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        let scan_from = body.len().saturating_sub(HEAD_END.len() - 1);
+        body.extend_from_slice(&chunk[..read]);
+        if let Some(end) = body[scan_from..]
+            .windows(HEAD_END.len())
+            .position(|window| window.eq_ignore_ascii_case(HEAD_END))
+        {
+            body.truncate(scan_from + end + HEAD_END.len());
+            break;
+        }
+    }
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
@@ -348,7 +365,15 @@ fn fetch_image(client: &Client, url: &Url) -> Option<PreviewImage> {
     }
     let mut body = Vec::new();
     response.take(MAX_IMAGE_BYTES).read_to_end(&mut body).ok()?;
-    let decoded = image::load_from_memory(&body).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(body))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
     let decoded = if decoded.width() > MAX_IMAGE_EDGE || decoded.height() > MAX_IMAGE_EDGE {
         decoded.resize(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, FilterType::Lanczos3)
     } else {
@@ -360,12 +385,38 @@ fn fetch_image(client: &Client, url: &Url) -> Option<PreviewImage> {
     let mut png = Vec::new();
     rgba.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .ok()?;
-    Some(PreviewImage { png, width, height })
+    Some(PreviewImage {
+        source: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
+        width,
+        height,
+    })
 }
 
 fn resolve(base: &Url, value: &str) -> Option<Url> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
     let url = Url::parse(value).or_else(|_| base.join(value)).ok()?;
     validate_target(url.as_str()).ok()
+}
+
+fn artwork_urls(base: &Url, html: &str) -> Vec<Url> {
+    let mut urls = Vec::new();
+    for key in [
+        "og:image",
+        "og:image:secure_url",
+        "og:image:url",
+        "twitter:image",
+        "twitter:image:src",
+    ] {
+        if let Some(url) = meta_content(html, &[key]).and_then(|value| resolve(base, &value))
+            && !urls.contains(&url)
+        {
+            urls.push(url);
+        }
+    }
+    urls
 }
 
 /// Fetch bounded metadata and preview images for one public HTTP(S) URL.
@@ -375,7 +426,7 @@ fn resolve(base: &Url, value: &str) -> Option<Url> {
 pub fn fetch(raw_url: &str, mut on_stage: impl FnMut(LinkStage)) -> Result<(), String> {
     let base = validate_target(raw_url)?;
     let client = client()?;
-    let html = fetch_html(&client, &base)?;
+    let (base, html) = fetch_html(&client, &base)?;
     let title = meta_content(&html, &["og:title", "twitter:title"])
         .and_then(|value| bounded(&value, MAX_TITLE_CHARS))
         .or_else(|| html_title(&html).and_then(|value| bounded(&value, MAX_TITLE_CHARS)));
@@ -386,8 +437,7 @@ pub fn fetch(raw_url: &str, mut on_stage: impl FnMut(LinkStage)) -> Result<(), S
     .and_then(|value| bounded(&value, MAX_DESCRIPTION_CHARS));
     let site_name =
         meta_content(&html, &["og:site_name"]).and_then(|value| bounded(&value, MAX_TITLE_CHARS));
-    let image_url = meta_content(&html, &["og:image", "og:image:url", "twitter:image"])
-        .and_then(|value| resolve(&base, &value));
+    let image_urls = artwork_urls(&base, &html);
     let favicon_url = link_icon_href(&html)
         .and_then(|value| resolve(&base, &value))
         .or_else(|| resolve(&base, "/favicon.ico"));
@@ -397,25 +447,77 @@ pub fn fetch(raw_url: &str, mut on_stage: impl FnMut(LinkStage)) -> Result<(), S
         site_name,
         final_url: base.as_str().chars().take(MAX_URL_CHARS).collect(),
     }));
-    let (image, favicon) = std::thread::scope(|scope| {
-        let image_handle = image_url
-            .as_ref()
-            .map(|url| scope.spawn(|| fetch_image(&client, url)));
+    std::thread::scope(|scope| {
         let favicon_handle = favicon_url
             .as_ref()
             .map(|url| scope.spawn(|| fetch_image(&client, url)));
-        (
-            image_handle.and_then(|handle| handle.join().ok().flatten()),
-            favicon_handle.and_then(|handle| handle.join().ok().flatten()),
-        )
+        let image = image_urls
+            .iter()
+            .take(2)
+            .find_map(|url| fetch_image(&client, url));
+        let artwork_failed = image.is_none() && !image_urls.is_empty();
+        on_stage(LinkStage::Images(LinkImages {
+            image,
+            artwork_failed,
+            favicon: None,
+        }));
+        let favicon = favicon_handle.and_then(|handle| handle.join().ok().flatten());
+        if favicon.is_some() {
+            on_stage(LinkStage::Images(LinkImages {
+                favicon,
+                ..Default::default()
+            }));
+        }
     });
-    on_stage(LinkStage::Images(LinkImages { image, favicon }));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefers_open_graph_artwork_and_resolves_relative_fallbacks() {
+        let page = Url::parse("https://example.test/repo/readme").unwrap();
+        let html = r#"
+            <meta name="twitter:image" content="https://cdn.example.test/twitter.png">
+            <meta property="og:image" content="card.png">
+            <meta property="og:image:secure_url" content="card.png">
+        "#;
+        let urls = artwork_urls(&page, html);
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0].as_str(), "https://example.test/repo/card.png");
+        assert_eq!(urls[1].as_str(), "https://cdn.example.test/twitter.png");
+    }
+
+    #[test]
+    fn reads_metadata_from_a_large_page_with_a_split_head_boundary() {
+        let mut html = r#"<head><meta property="og:image" content="/card.png">"#.to_owned();
+        html.push_str(&" ".repeat(8190 - html.len()));
+        html.push_str("</HEAD><body>");
+        html.push_str(&"x".repeat(MAX_HTML_BYTES as usize));
+        let head = read_html_head(html.as_bytes()).unwrap();
+        assert!(head.ends_with("</HEAD>"));
+        assert_eq!(
+            meta_content(&head, &["og:image"]).as_deref(),
+            Some("/card.png")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires live GitHub network access"]
+    fn ansa_repo_returns_open_graph_artwork() {
+        let mut artwork = None;
+        fetch("https://github.com/ansahq/ansa", |stage| {
+            if let LinkStage::Images(images) = stage
+                && images.image.is_some()
+            {
+                artwork = images.image;
+            }
+        })
+        .unwrap();
+        assert!(artwork.is_some(), "GitHub repo artwork did not load");
+    }
 
     #[test]
     fn private_and_non_http_targets_are_refused() {

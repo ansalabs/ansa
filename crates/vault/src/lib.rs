@@ -135,6 +135,11 @@ pub const BACKEND_ID: &str = "windows-dpapi-v1";
 /// 1 MiB.
 pub const MAX_PLAINTEXT_BYTES: usize = 1024 * 1024;
 
+/// Reserved namespace for clipboard history secrets, which can contain images.
+pub const CLIPBOARD_SECRET_PREFIX: &str = "ansa-clip-";
+/// Plaintext ceiling for clipboard history secrets, including envelope overhead.
+pub const MAX_CLIPBOARD_SECRET_BYTES: usize = 40 * 1024 * 1024 + 64;
+
 /// Maximum encoded sealed file accepted from disk: 3 MiB.
 ///
 /// A 1 MiB plaintext becomes roughly 2.2 MiB of hexadecimal ciphertext plus
@@ -582,7 +587,7 @@ impl Vault {
     pub fn seal(&self, plaintext: &[u8], context: &str) -> Result<SealedPayload, VaultError> {
         // Reject invalid input before touching the native keyring or cached key.
         validate_context(context)?;
-        check_plaintext_size(plaintext.len())?;
+        check_plaintext_size(plaintext.len(), context)?;
         self.with_access(|cipher, _| cipher.seal(plaintext, context))
     }
 
@@ -628,18 +633,18 @@ impl Vault {
     pub fn put_secret(&self, alias: &str, secret: &[u8]) -> Result<(), VaultError> {
         // Reject invalid input before touching the native keyring or cached key.
         validate_alias(alias)?;
-        check_plaintext_size(secret.len())?;
+        let context = secret_context(alias);
+        check_plaintext_size(secret.len(), &context)?;
         self.with_access(|cipher, memory| {
             validate_alias(alias)?;
-            check_plaintext_size(secret.len())?;
             if let Some(memory) = memory {
-                return memory.put(alias, cipher.seal(secret, &secret_context(alias))?);
+                return memory.put(alias, cipher.seal(secret, &context)?);
             }
             let existing = self.find_secret_file(alias)?;
             if existing.is_none() && self.list_secret_files()?.len() >= MAX_SECRETS {
                 return Err(secret_count_limit());
             }
-            let payload = cipher.seal(secret, &secret_context(alias))?;
+            let payload = cipher.seal(secret, &context)?;
             let target = existing.unwrap_or_else(|| self.secret_path(alias));
             write_payload(&self.secrets_dir(), &target, &payload)
         })
@@ -668,19 +673,19 @@ impl Vault {
     ) -> Result<(), VaultError> {
         // Reject invalid input before touching the cached key or any payload.
         validate_alias(alias)?;
-        check_plaintext_size(secret.len())?;
+        let context = secret_context(alias);
+        check_plaintext_size(secret.len(), &context)?;
         for remove in remove_aliases {
             validate_alias(remove)?;
         }
         self.with_access(|cipher, memory| {
             validate_alias(alias)?;
-            check_plaintext_size(secret.len())?;
             let Some(memory) = memory else {
                 return Err(VaultError::WrongMode);
             };
             // Seal before planning the replacement so a crypto or size failure
             // cannot remove an existing alias.
-            let payload = cipher.seal(secret, &secret_context(alias))?;
+            let payload = cipher.seal(secret, &context)?;
             memory.put_replacing(alias, payload, remove_aliases)
         })
     }
@@ -705,7 +710,7 @@ impl Vault {
             let path = self
                 .find_secret_file(alias)?
                 .ok_or(VaultError::SecretNotFound)?;
-            cipher.open(&read_payload(&path)?, &context)
+            cipher.open(&read_payload(&path, &context)?, &context)
         })
         .map(SecretBytes)
     }
@@ -801,7 +806,7 @@ impl Vault {
                 for alias in aliases {
                     let path = self.secret_path(&alias);
                     let context = secret_context(&alias);
-                    let plaintext = cipher.open(&read_payload(&path)?, &context)?;
+                    let plaintext = cipher.open(&read_payload(&path, &context)?, &context)?;
                     let replacement = cipher.seal(&plaintext, &context)?;
                     write_payload(&self.secrets_dir(), &path, &replacement)?;
                 }
@@ -838,8 +843,9 @@ impl Vault {
             }
             let aliases = self.list_secret_files()?;
             for alias in &aliases {
-                let payload = read_payload(&self.secret_path(alias))?;
-                cipher.open(&payload, &secret_context(alias))?;
+                let context = secret_context(alias);
+                let payload = read_payload(&self.secret_path(alias), &context)?;
+                cipher.open(&payload, &context)?;
             }
             Ok(VerificationReport {
                 secrets_verified: aliases.len(),
@@ -946,18 +952,19 @@ impl Cipher<'_> {
 
     fn seal(&self, plaintext: &[u8], context: &str) -> Result<SealedPayload, VaultError> {
         validate_context(context)?;
-        check_plaintext_size(plaintext.len())?;
+        check_plaintext_size(plaintext.len(), context)?;
+        let sealed_file_limit = sealed_file_limit(context);
         let ciphertext = match self {
             #[cfg(windows)]
-            Self::Dpapi => dpapi::protect(plaintext, &entropy_for(context))?,
+            Self::Dpapi => dpapi::protect(plaintext, &entropy_for(context), sealed_file_limit / 2)?,
             Self::Aead(key, id) => crypto::seal(
                 key,
                 plaintext,
                 &crypto::aad(AEAD_CONTEXT_DOMAIN, id, context.as_bytes()),
             )?,
         };
-        if ciphertext.len().saturating_mul(2) > MAX_SEALED_FILE_BYTES {
-            return Err(sealed_limit(MAX_SEALED_FILE_BYTES));
+        if ciphertext.len().saturating_mul(2) > sealed_file_limit {
+            return Err(sealed_limit(sealed_file_limit));
         }
         Ok(SealedPayload {
             version: self.version(),
@@ -983,8 +990,8 @@ impl Cipher<'_> {
         }
         let frame_limit = match self {
             #[cfg(windows)]
-            Self::Dpapi => MAX_SEALED_FILE_BYTES,
-            Self::Aead(..) => MAX_PLAINTEXT_BYTES + crypto::OVERHEAD,
+            Self::Dpapi => sealed_file_limit(context),
+            Self::Aead(..) => plaintext_limit(context) + crypto::OVERHEAD,
         };
         if payload.ciphertext_hex.len() > 2 * frame_limit {
             return Err(sealed_limit(frame_limit));
@@ -995,14 +1002,18 @@ impl Cipher<'_> {
             })?;
         let plaintext = match self {
             #[cfg(windows)]
-            Self::Dpapi => Zeroizing::new(dpapi::unprotect(&ciphertext, &entropy_for(context))?),
+            Self::Dpapi => Zeroizing::new(dpapi::unprotect(
+                &ciphertext,
+                &entropy_for(context),
+                plaintext_limit(context),
+            )?),
             Self::Aead(key, id) => crypto::open(
                 key,
                 &ciphertext,
                 &crypto::aad(AEAD_CONTEXT_DOMAIN, id, context.as_bytes()),
             )?,
         };
-        check_plaintext_size(plaintext.len())?;
+        check_plaintext_size(plaintext.len(), context)?;
         Ok(plaintext)
     }
 }
@@ -1108,11 +1119,31 @@ impl MemoryStore {
     }
 }
 
-fn check_plaintext_size(size: usize) -> Result<(), VaultError> {
-    if size > MAX_PLAINTEXT_BYTES {
+fn plaintext_limit(context: &str) -> usize {
+    if context
+        .strip_prefix("secret:")
+        .is_some_and(|alias| alias.starts_with(CLIPBOARD_SECRET_PREFIX))
+    {
+        MAX_CLIPBOARD_SECRET_BYTES
+    } else {
+        MAX_PLAINTEXT_BYTES
+    }
+}
+
+fn sealed_file_limit(context: &str) -> usize {
+    if plaintext_limit(context) == MAX_CLIPBOARD_SECRET_BYTES {
+        2 * MAX_CLIPBOARD_SECRET_BYTES + 4096
+    } else {
+        MAX_SEALED_FILE_BYTES
+    }
+}
+
+fn check_plaintext_size(size: usize, context: &str) -> Result<(), VaultError> {
+    let limit = plaintext_limit(context);
+    if size > limit {
         return Err(VaultError::LimitExceeded {
             kind: "plaintext",
-            limit: MAX_PLAINTEXT_BYTES,
+            limit,
         });
     }
     Ok(())
@@ -1132,8 +1163,8 @@ fn sealed_limit(limit: usize) -> VaultError {
     }
 }
 
-fn read_payload(path: &Path) -> Result<SealedPayload, VaultError> {
-    let bytes = read_bounded(path, MAX_SEALED_FILE_BYTES)?;
+fn read_payload(path: &Path, context: &str) -> Result<SealedPayload, VaultError> {
+    let bytes = read_bounded(path, sealed_file_limit(context))?;
     serde_json::from_slice(&bytes).map_err(|_| VaultError::InvalidPayload {
         reason: "stored secret is not a valid sealed payload",
     })
@@ -1147,8 +1178,9 @@ fn write_payload(
     let encoded = serde_json::to_vec(payload).map_err(|_| VaultError::Internal {
         operation: "encoding sealed payload",
     })?;
-    if encoded.len() > MAX_SEALED_FILE_BYTES {
-        return Err(sealed_limit(MAX_SEALED_FILE_BYTES));
+    let limit = sealed_file_limit(&payload.context_tag);
+    if encoded.len() > limit {
+        return Err(sealed_limit(limit));
     }
     atomic_write(directory, target, &encoded)
 }

@@ -395,8 +395,10 @@ impl Reader {
             return Err(ClipboardError::NoSupportedFormat);
         }
         let generation = self.generation;
-        let focus = self.focus();
-        let source = focus.and_then(|window| self.source(window));
+        let owner_source = self.source(self.owner);
+        let source = owner_source
+            .clone()
+            .or_else(|| self.focus().and_then(|window| self.source(window)));
         let window = make_window(&self.conn, self.root)?;
         // A fresh requestor window isolates late replies from previous timeouts.
         let result = self.read_offer(window, generation, source, policy);
@@ -404,7 +406,9 @@ impl Reader {
         let _ = self.conn.flush();
         self.sync_selection()?;
         let mut snapshot = unchanged(generation, self.generation, result)?;
-        if focus != self.focus() {
+        // The focus hint may protect an excluded app, but must not identify
+        // or group an item when the selection owner cannot be attributed.
+        if owner_source.is_none() {
             snapshot.source = None;
             snapshot.confidence = SourceConfidence::Unknown;
         }
@@ -668,7 +672,7 @@ impl Reader {
         // WM_CLASS, window titles and command lines are arbitrary client
         // strings. A process basename is a less revealing attribution hint.
         let executable = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-        SourceApp::new(executable.file_name()?.to_str()?)
+        SourceApp::linux_executable(&executable)
     }
 
     fn scalar_property(&self, window: Window, property: Atom, kind: AtomEnum) -> Option<u32> {

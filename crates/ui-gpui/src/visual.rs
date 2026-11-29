@@ -188,10 +188,7 @@ pub(crate) fn command_tile(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    if let Some(source) = icon_source
-        && let Some(Some(path)) =
-            window.use_asset::<AppIcon>(&(source.to_owned(), cache_dir.to_path_buf()), cx)
-    {
+    if let Some(path) = app_icon_path(icon_source, cache_dir, window, cx) {
         return div()
             .size(px(size))
             .flex_none()
@@ -207,6 +204,44 @@ pub(crate) fn command_tile(
             );
     }
     tile(glyph, size, palette)
+}
+
+fn app_icon_path(
+    source: Option<&str>,
+    cache_dir: &Path,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<PathBuf> {
+    window
+        .use_asset::<AppIcon>(&(source?.to_owned(), cache_dir.to_path_buf()), cx)
+        .flatten()
+}
+
+pub(crate) fn inline_app_icon(
+    source: Option<&str>,
+    cache_dir: &Path,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let artwork = app_icon_path(source, cache_dir, window, cx).map_or_else(
+        || icon(Icon::App, 16., color),
+        |path| {
+            div().size(px(16.)).flex_none().child(
+                img(path)
+                    .size(px(16.))
+                    .object_fit(gpui::ObjectFit::Contain)
+                    .with_fallback(move || icon(Icon::App, 16., color).into_any_element()),
+            )
+        },
+    );
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(artwork)
 }
 
 pub(crate) fn keys(labels: &[&str], palette: Palette) -> Div {

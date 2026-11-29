@@ -241,7 +241,7 @@ impl Launcher {
             return;
         }
         if self.local.mode.is_some() {
-            self.feature_copy(cx);
+            self.feature_copy(window, cx);
             return;
         }
         if let QueryRoute::Calculator(_) = route_query(self.engine.query()) {
@@ -252,7 +252,7 @@ impl Launcher {
         }
         if let Some(command) = self.engine.selected().cloned() {
             if matches!(command.kind, CommandKind::Feature { .. })
-                && self.copy_feature_command(&command, cx)
+                && self.copy_feature_command(&command, window, cx)
             {
                 self.close_actions(window, cx);
                 cx.notify();

@@ -7,14 +7,12 @@
 use crate::feature_mode::{FeatureMode, MAX_CLIPBOARD_PREVIEW_CHARS};
 use crate::launcher_view::empty_state;
 use crate::views::clipboard::{
-    ClipboardKind, ClipboardPreview, ClipboardRow, ClipboardTypeFilter, LinkPreviewStatus,
-    day_label,
+    ClipboardKind, ClipboardPreview, ClipboardRow, ClipboardTypeFilter, ImagePreview,
+    LinkPreviewStatus, copied_label, day_label,
 };
 use crate::visual::tile;
 use crate::*;
-use gpui::{
-    AnyElement, Div, Image as GpuiImage, ImageFormat as GpuiImageFormat, ObjectFit, deferred, img,
-};
+use gpui::{AnyElement, Div, ObjectFit, deferred, img};
 
 fn type_icon(kind: ClipboardKind) -> Icon {
     match kind {
@@ -40,6 +38,18 @@ fn link_domain(url: &str) -> String {
 }
 
 fn info_row(label: &str, value: impl Into<SharedString>, theme: Theme) -> Div {
+    info_value_row(
+        label,
+        div()
+            .text_xs()
+            .text_color(theme.text)
+            .truncate()
+            .child(value.into()),
+        theme,
+    )
+}
+
+fn info_value_row(label: &str, value: impl IntoElement, theme: Theme) -> Div {
     div()
         .w_full()
         .flex()
@@ -55,13 +65,7 @@ fn info_row(label: &str, value: impl Into<SharedString>, theme: Theme) -> Div {
                 .text_color(theme.muted_text)
                 .child(label.to_owned()),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.text)
-                .truncate()
-                .child(value.into()),
-        )
+        .child(value)
 }
 
 /// The “All Types” dropdown shown at the right of the clipboard header.
@@ -158,7 +162,12 @@ pub(crate) fn header_dropdown(
 }
 
 /// Full split body: grouped list on the left, preview + Information on the right.
-pub(crate) fn body(launcher: &Launcher, palette: Palette, cx: &mut Context<Launcher>) -> Div {
+pub(crate) fn body(
+    launcher: &Launcher,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut Context<Launcher>,
+) -> Div {
     let theme = palette.theme;
     let Some(FeatureMode::Clipboard(mode)) = launcher.local.mode.as_ref() else {
         return div();
@@ -275,7 +284,14 @@ pub(crate) fn body(launcher: &Launcher, palette: Palette, cx: &mut Context<Launc
         .flex_col()
         .justify_between()
         .child(preview_pane(preview.as_ref(), palette))
-        .child(information(preview.as_ref(), palette, now))
+        .child(information(
+            launcher,
+            preview.as_ref(),
+            palette,
+            now,
+            window,
+            cx,
+        ))
         .when(launcher.clipboard_menu_open(), |el| {
             el.child(deferred(action_menu(launcher, palette, cx)).with_priority(11))
         });
@@ -346,13 +362,10 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .zip(banner_size)
                 .map(|(image, (width, height))| {
                     div().w(px(width)).h(px(height)).overflow_hidden().child(
-                        img(std::sync::Arc::new(GpuiImage::from_bytes(
-                            GpuiImageFormat::Png,
-                            image.png.clone(),
-                        )))
-                        .size_full()
-                        .rounded(px(10.))
-                        .object_fit(ObjectFit::Contain),
+                        img(image.source.clone())
+                            .size_full()
+                            .rounded(px(10.))
+                            .object_fit(ObjectFit::Contain),
                     )
                 });
             let has_banner = banner.is_some();
@@ -360,14 +373,11 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
             let badge = link
                 .and_then(|link| link.favicon.as_ref())
                 .map(|image| {
-                    img(std::sync::Arc::new(GpuiImage::from_bytes(
-                        GpuiImageFormat::Png,
-                        image.png.clone(),
-                    )))
-                    .size(px(40.))
-                    .rounded(px(8.))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element()
+                    img(image.source.clone())
+                        .size(px(40.))
+                        .rounded(px(8.))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
                 })
                 .unwrap_or_else(|| tile(Icon::Link, 40., palette).into_any_element());
             let status = match link.map(|link| &link.status) {
@@ -472,34 +482,28 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .into_any_element()
         }
         ClipboardKind::Image => {
-            let image = preview.image.as_ref();
-            let content = image
-                .map(|image| {
-                    img(std::sync::Arc::new(GpuiImage::from_bytes(
-                        GpuiImageFormat::Png,
-                        image.png.clone(),
-                    )))
+            let content = match &preview.image {
+                ImagePreview::Ready(image) => img(image.clone())
                     .max_w(px(440.))
                     .max_h(px(230.))
                     .object_fit(ObjectFit::Contain)
                     .rounded(px(8.))
-                    .into_any_element()
-                })
-                .unwrap_or_else(|| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_3()
-                        .child(tile(Icon::Image, 48., palette))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_text)
-                                .child("Image preview is unavailable."),
-                        )
-                        .into_any_element()
-                });
+                    .into_any_element(),
+                ImagePreview::Pending => tile(Icon::Image, 48., palette).into_any_element(),
+                ImagePreview::Unavailable => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .child(tile(Icon::Image, 48., palette))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_text)
+                            .child("Image preview is unavailable."),
+                    )
+                    .into_any_element(),
+            };
             div()
                 .id("clipboard-image-preview")
                 .flex_1()
@@ -523,12 +527,150 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
         .child(content)
 }
 
-fn information(preview: Option<&ClipboardPreview>, palette: Palette, now: u64) -> AnyElement {
+/// Windows brokers own many clipboard offers without being the app the user
+/// copied from. Showing their process name would be misleading, so the Source
+/// row falls back to a generic icon unless a concrete app is known.
+fn is_broker_source(name: &str) -> bool {
+    [
+        "RuntimeBroker",
+        "dllhost",
+        "svchost",
+        "ApplicationFrameHost",
+        "ShellExperienceHost",
+        "CapturePicker",
+        "StartMenuExperienceHost",
+        "SearchHost",
+        "LockApp",
+    ]
+    .iter()
+    .any(|broker| name.eq_ignore_ascii_case(broker))
+}
+
+fn is_snipping_icon_match(source: &ansa_clipboard::SourceApp, entry: &AppEntry) -> bool {
+    #[cfg(windows)]
+    {
+        if !ansa_clipboard::is_snipping_tool_source(source) {
+            return false;
+        }
+        entry.title.eq_ignore_ascii_case("Snipping Tool")
+            || entry.path.to_ascii_lowercase().contains("snippingtool")
+            || entry.id.to_ascii_lowercase().contains("screensketch")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, entry);
+        false
+    }
+}
+
+fn source_entry_matches(source: &ansa_clipboard::SourceApp, entry: &AppEntry) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        entry
+            .id
+            .strip_prefix("app:mac-")
+            .is_some_and(|id| id.eq_ignore_ascii_case(source.name()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let path = entry.target.as_deref().unwrap_or(&entry.path);
+        let Some(filename) = std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+        else {
+            return false;
+        };
+        // Display matching uses the bounded executable name. The caller rejects
+        // the match when several catalog entries share it but have different
+        // targets, so a same-named app cannot lend its title or icon.
+        #[cfg(windows)]
+        {
+            std::path::Path::new(filename)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(source.name()))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            filename == source.name()
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            filename == source.name()
+        }
+    }
+}
+
+fn information(
+    launcher: &Launcher,
+    preview: Option<&ClipboardPreview>,
+    palette: Palette,
+    now: u64,
+    window: &mut Window,
+    cx: &mut Context<Launcher>,
+) -> AnyElement {
     let theme = palette.theme;
     let mut rows: Vec<Div> = Vec::new();
     if let Some(preview) = preview {
-        if let Some(source) = &preview.source {
-            rows.push(info_row("Source", source.clone(), theme));
+        let source = preview.source.as_ref().filter(|source| {
+            !is_broker_source(source.name()) || {
+                #[cfg(windows)]
+                {
+                    ansa_clipboard::is_snipping_tool_source(source)
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            }
+        });
+        if let Some(source) = source {
+            let mut matches = launcher.native_entries.iter().filter(|entry| {
+                source_entry_matches(source, entry) || is_snipping_icon_match(source, entry)
+            });
+            let entry = matches
+                .next()
+                .filter(|first| matches.all(|other| other.target == first.target));
+            #[cfg(windows)]
+            let snipping = ansa_clipboard::is_snipping_tool_source(source);
+            let name = entry.map_or(source.name(), |entry| entry.title.as_str());
+            #[cfg(windows)]
+            let name = if snipping { "Snipping Tool" } else { name };
+            let icon_source = entry.and_then(|entry| entry.icon_source.clone());
+            #[cfg(windows)]
+            let icon_source = icon_source.or_else(|| ansa_clipboard::clipboard_source_icon(source));
+            let artwork = crate::visual::inline_app_icon(
+                icon_source.as_deref(),
+                &launcher.data_dir.join("icons"),
+                theme.muted_text,
+                window,
+                cx,
+            );
+            rows.push(info_value_row(
+                "Source",
+                div()
+                    .flex()
+                    .min_w_0()
+                    .h(px(16.))
+                    .items_center()
+                    .gap(px(6.))
+                    .child(artwork)
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(name.to_owned()),
+                    ),
+                theme,
+            ));
+        } else {
+            rows.push(info_value_row(
+                "Source",
+                icon(Icon::App, 16., theme.muted_text),
+                theme,
+            ));
         }
         rows.push(info_row("Type", type_label(preview.kind), theme));
         if preview.kind != ClipboardKind::Image {
@@ -549,7 +691,29 @@ fn information(preview: Option<&ClipboardPreview>, palette: Palette, now: u64) -
                 .unwrap_or_else(|| preview.text.lines().next().unwrap_or_default().to_owned());
             rows.push(info_row("URL", url, theme));
         }
-        rows.push(info_row("Copied", preview.copied_label(now), theme));
+        if preview.copy_count > 1 {
+            rows.push(info_row(
+                "Times copied",
+                preview.copy_count.to_string(),
+                theme,
+            ));
+            rows.push(info_row(
+                "Last copied",
+                copied_label(preview.last_copied_at, now),
+                theme,
+            ));
+            rows.push(info_row(
+                "First copied",
+                copied_label(preview.first_copied_at, now),
+                theme,
+            ));
+        } else {
+            rows.push(info_row(
+                "Copied",
+                day_label(preview.first_copied_at, now),
+                theme,
+            ));
+        }
         if preview.truncated {
             rows.push(info_row(
                 "Preview",
@@ -565,7 +729,13 @@ fn information(preview: Option<&ClipboardPreview>, palette: Palette, now: u64) -
         .flex_none()
         .flex()
         .flex_col()
-        .max_h(px(180.))
+        .max_h(px(
+            if preview.is_some_and(|preview| preview.copy_count > 1) {
+                252.
+            } else {
+                180.
+            },
+        ))
         .overflow_y_scroll()
         .border_t_1()
         .border_color(theme.border)
@@ -639,7 +809,7 @@ fn action_menu(launcher: &Launcher, palette: Palette, cx: &mut Context<Launcher>
         .into_any_element()
 }
 
-/// Clipboard-specific footer with the History label and Paste/Actions hints.
+/// Clipboard-specific footer with copy and action hints.
 pub(crate) fn footer(launcher: &Launcher, palette: Palette, cx: &mut Context<Launcher>) -> Div {
     let theme = palette.theme;
     let status = match launcher.local.mode.as_ref() {
@@ -662,7 +832,12 @@ pub(crate) fn footer(launcher: &Launcher, palette: Palette, cx: &mut Context<Lau
         .on_click(cx.listener(|this, _, window, cx| {
             this.feature_activate(window, cx);
         }))
-        .child(div().text_xs().text_color(theme.text).child("Paste"))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.text)
+                .child("Copy and Close"),
+        )
         .child(keys(&["↵"], palette));
     let actions = div()
         .id("clipboard-actions-button")
@@ -725,4 +900,25 @@ pub(crate) fn footer(launcher: &Launcher, palette: Palette, cx: &mut Context<Lau
                 .child(paste)
                 .child(actions),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_broker_source;
+
+    #[test]
+    fn only_known_windows_brokers_fall_back_to_the_generic_source_icon() {
+        for name in ["RuntimeBroker", "ApplicationFrameHost", "CapturePicker"] {
+            assert!(is_broker_source(name), "{name}");
+        }
+        for name in [
+            "chrome",
+            "Code",
+            "SnippingTool",
+            "explorer",
+            "Microsoft.ScreenSketch_8wekyb3d8bbwe",
+        ] {
+            assert!(!is_broker_source(name), "{name}");
+        }
+    }
 }

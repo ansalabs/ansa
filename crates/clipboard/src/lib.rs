@@ -94,7 +94,7 @@ mod service;
 mod store;
 mod windows;
 
-pub use content::ClipboardContent;
+pub use content::{ClipboardContent, ImageEncoding};
 pub use error::ClipboardError;
 pub use filter::{
     CaptureGate, CaptureRejection, ClipboardSnapshot, ExclusionMarkers, FilterOutcome,
@@ -128,4 +128,8 @@ pub use store::{
 pub use windows::{
     MAX_FILES, MAX_HDROP_UNITS, MAX_OPEN_ATTEMPTS, MAX_PATH_UNITS, MAX_TEXT_BYTES,
     OPEN_RETRY_DELAY_MS,
+};
+#[cfg(windows)]
+pub use windows::{
+    clipboard_source_icon, is_snipping_tool_source, write_clipboard_image, write_clipboard_text,
 };

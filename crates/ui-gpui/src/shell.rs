@@ -56,7 +56,6 @@ pub(crate) struct Launcher {
     pub(crate) displayed_catalog_generation: Option<u64>,
     /// The exact native entries rendered by the current catalog generation.
     /// Execution uses their selection tokens, not a rediscovered path and ID.
-    #[cfg(not(windows))]
     pub(crate) native_entries: Vec<AppEntry>,
     pub(crate) persisted_settings: Option<daily::PersistedSettings>,
     pub(crate) setup: Option<daily::SetupSession>,
@@ -240,7 +239,6 @@ impl Launcher {
             catalog_generation: None,
             #[cfg(not(windows))]
             displayed_catalog_generation: None,
-            #[cfg(not(windows))]
             native_entries: Vec::new(),
             persisted_settings: None,
             setup: None,
@@ -811,8 +809,8 @@ impl Launcher {
                 {
                     this.host_capabilities = Some(_native_snapshot.1);
                     this.catalog_generation = Some(_native_snapshot.0);
-                    this.native_entries = _retained_entries;
                 }
+                this.native_entries = _retained_entries;
                 this.storage_error = open_error.clone();
                 this.persisted_settings = settings;
                 match result {
@@ -1549,7 +1547,7 @@ impl Render for Launcher {
                         el.child(alert)
                     })
                     .when(is_clipboard, |el| {
-                        el.child(clipboard_surface::body(self, palette, cx))
+                        el.child(clipboard_surface::body(self, palette, window, cx))
                     })
                     .when(is_feature && !is_clipboard, |el| {
                         let theme = Palette::new(self.light).theme;

@@ -90,10 +90,12 @@ pub enum SnapshotContent {
         /// Why image capture is unavailable.
         reason: String,
     },
-    /// A captured PNG image and its pixel dimensions.
+    /// A captured image and its pixel dimensions.
     ImageData {
-        /// Encoded PNG bytes.
-        png: Vec<u8>,
+        /// Original clipboard bytes.
+        bytes: Vec<u8>,
+        /// Native encoding.
+        encoding: crate::ImageEncoding,
         /// Image width in pixels.
         width: u32,
         /// Image height in pixels.
@@ -116,9 +118,14 @@ impl fmt::Debug for SnapshotContent {
                 .debug_struct("SnapshotContent::Image")
                 .field("reason", reason)
                 .finish(),
-            Self::ImageData { png, width, height } => formatter
+            Self::ImageData {
+                bytes,
+                width,
+                height,
+                ..
+            } => formatter
                 .debug_struct("SnapshotContent::ImageData")
-                .field("bytes", &png.len())
+                .field("bytes", &bytes.len())
                 .field("width", width)
                 .field("height", height)
                 .finish_non_exhaustive(),
@@ -136,7 +143,7 @@ impl SnapshotContent {
                 total.saturating_add(path.len()).saturating_add(4)
             }),
             Self::Image { .. } => 0,
-            Self::ImageData { png, .. } => png.len(),
+            Self::ImageData { bytes, .. } => bytes.len(),
         }
     }
 
@@ -178,9 +185,17 @@ impl SnapshotContent {
             Self::Text(value) => Some(ClipboardContent::Text(value.clone())),
             Self::FileList(paths) => Some(ClipboardContent::FileList(paths.clone())),
             Self::Image { .. } => None,
-            Self::ImageData { png, width, height } => {
-                Some(ClipboardContent::image(png.clone(), *width, *height))
-            }
+            Self::ImageData {
+                bytes,
+                encoding,
+                width,
+                height,
+            } => Some(ClipboardContent::Image {
+                bytes: bytes.clone(),
+                encoding: *encoding,
+                width: *width,
+                height: *height,
+            }),
         }
     }
 
@@ -196,8 +211,13 @@ impl SnapshotContent {
                 width: 0,
                 height: 0,
             },
-            Self::ImageData { png, width, height } => {
-                debug_assert!(!png.is_empty());
+            Self::ImageData {
+                bytes,
+                width,
+                height,
+                ..
+            } => {
+                debug_assert!(!bytes.is_empty());
                 ItemSummary::Image {
                     width: *width,
                     height: *height,
@@ -213,7 +233,7 @@ impl SnapshotContent {
             Self::Text(value) => value.is_empty(),
             Self::FileList(paths) => paths.is_empty() || paths.iter().all(String::is_empty),
             Self::Image { .. } => false,
-            Self::ImageData { png, .. } => png.is_empty(),
+            Self::ImageData { bytes, .. } => bytes.is_empty(),
         }
     }
 }
@@ -228,7 +248,7 @@ impl Drop for SnapshotContent {
                 }
             }
             Self::Image { .. } => {}
-            Self::ImageData { png, .. } => wipe_bytes(png),
+            Self::ImageData { bytes, .. } => wipe_bytes(bytes),
         }
     }
 }
@@ -308,7 +328,12 @@ impl ClipboardSnapshot {
     pub fn image_data(sequence: u64, png: Vec<u8>, width: u32, height: u32) -> Self {
         Self {
             sequence,
-            content: SnapshotContent::ImageData { png, width, height },
+            content: SnapshotContent::ImageData {
+                bytes: png,
+                encoding: crate::ImageEncoding::Png,
+                width,
+                height,
+            },
             markers: ExclusionMarkers::default(),
             source: None,
             confidence: SourceConfidence::Unknown,
@@ -399,7 +424,7 @@ pub enum CaptureRejection {
     PrivateMode,
     /// No text or file paths were present.
     Empty,
-    /// The item exceeds `CapturePolicy::max_item_bytes`.
+    /// The item exceeds the applicable byte limit.
     TooLarge {
         /// Observed bytes.
         bytes: usize,
@@ -423,7 +448,7 @@ pub enum CaptureRejection {
     AppExcluded,
     /// Content matched a configured or built-in sensitive-content rule.
     SensitiveContent,
-    /// Image capture is not implemented in this build.
+    /// The adapter could not capture the offered image.
     ImageUnsupported,
     /// The adapter truncated the observation at its bound.
     Truncated,
@@ -487,7 +512,7 @@ impl fmt::Display for CaptureRejection {
                 formatter.write_str("content matched a sensitive-content rule")
             }
             Self::ImageUnsupported => {
-                formatter.write_str("image capture is not implemented in this build")
+                formatter.write_str("no supported image representation could be captured")
             }
             Self::Truncated => {
                 formatter.write_str("content exceeded the adapter bound and was not captured")
@@ -535,11 +560,9 @@ pub fn evaluate(
     }
 
     let bytes = snapshot.byte_len();
-    if bytes > policy.max_item_bytes {
-        return FilterOutcome::Reject(CaptureRejection::TooLarge {
-            bytes,
-            limit: policy.max_item_bytes,
-        });
+    let limit = policy.item_byte_limit(snapshot.format());
+    if bytes > limit {
+        return FilterOutcome::Reject(CaptureRejection::TooLarge { bytes, limit });
     }
 
     let sensitive = match &snapshot.content {
@@ -574,17 +597,8 @@ pub(crate) fn offer_rejection(
     snapshot: &ClipboardSnapshot,
     policy: &CapturePolicy,
 ) -> Option<CaptureRejection> {
-    if snapshot.markers.viewer_ignore {
-        return Some(CaptureRejection::ViewerIgnore);
-    }
-    if snapshot.markers.exclude_from_monitor_processing {
-        return Some(CaptureRejection::MonitorProcessingExcluded);
-    }
-    if snapshot.markers.can_include_in_history == Some(false) {
-        return Some(CaptureRejection::HistoryMarker);
-    }
-    if snapshot.markers.is_cloud_opt_out() && !policy.capture_cloud_excluded {
-        return Some(CaptureRejection::CloudMarker);
+    if let Some(rejection) = marker_rejection(&snapshot.markers, policy) {
+        return Some(rejection);
     }
 
     let format = snapshot.format();
@@ -613,6 +627,23 @@ pub(crate) fn offer_rejection(
     }
 
     None
+}
+
+pub(crate) fn marker_rejection(
+    markers: &ExclusionMarkers,
+    policy: &CapturePolicy,
+) -> Option<CaptureRejection> {
+    if markers.viewer_ignore {
+        Some(CaptureRejection::ViewerIgnore)
+    } else if markers.exclude_from_monitor_processing {
+        Some(CaptureRejection::MonitorProcessingExcluded)
+    } else if markers.can_include_in_history == Some(false) {
+        Some(CaptureRejection::HistoryMarker)
+    } else if markers.is_cloud_opt_out() && !policy.capture_cloud_excluded {
+        Some(CaptureRejection::CloudMarker)
+    } else {
+        None
+    }
 }
 
 /// Built-in and configured sensitive-content detection.

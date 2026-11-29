@@ -11,7 +11,6 @@ upstream-candidate = ["ansa-ui-components/upstream-candidate"]
 
 [dependencies]
 gpui.workspace = true
-arboard = { version = "3.5.0", default-features = false, features = ["image-data"] }
 async-channel = "=2.5.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 url = "2"

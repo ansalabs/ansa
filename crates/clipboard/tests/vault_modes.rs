@@ -6,13 +6,70 @@ use std::path::Path;
 
 use ansa_clipboard::{
     CapturePolicy, CaptureRejection, CaptureReport, ClipboardContent, ClipboardSnapshot,
-    ClipboardStore,
+    ClipboardStore, ImageEncoding, SnapshotContent,
 };
 use ansa_vault::{MAX_MEMORY_SECRET_BYTES, MAX_PLAINTEXT_BYTES, Vault};
 
 const TEXT: &str = "Ansa synthetic clipboard sentinel · café";
 const FILE: &str = "/tmp/ansa-synthetic-files-sentinel.txt";
 const PASSPHRASE: &[u8] = b"ansa disposable test profile passphrase";
+
+#[test]
+fn full_resolution_bitmap_survives_sealing_reopen_and_thumbnailing() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join("history");
+    let vault = dir.path().join("vault");
+    let (width, height) = (1600u32, 400u32);
+    let mut original = vec![0; 40 + (width * height * 3) as usize];
+    original[..4].copy_from_slice(&40u32.to_le_bytes());
+    original[4..8].copy_from_slice(&width.to_le_bytes());
+    original[8..12].copy_from_slice(&height.to_le_bytes());
+    original[12..14].copy_from_slice(&1u16.to_le_bytes());
+    original[14..16].copy_from_slice(&24u16.to_le_bytes());
+    original[40..43].copy_from_slice(&[13, 29, 71]);
+    assert!(original.len() > MAX_PLAINTEXT_BYTES);
+
+    let mut snapshot = ClipboardSnapshot::image(1, "test bitmap");
+    snapshot.content = SnapshotContent::ImageData {
+        bytes: original.clone(),
+        encoding: ImageEncoding::Dib,
+        width,
+        height,
+    };
+    snapshot.mime_type = Some("image/bmp".to_owned());
+    let mut store = ClipboardStore::open(
+        &history,
+        CapturePolicy::default(),
+        Vault::open_passphrase(&vault, PASSPHRASE).unwrap(),
+    )
+    .unwrap();
+    let CaptureReport::Stored(record) = store.capture(snapshot, 1).unwrap() else {
+        panic!("expected the full bitmap to fit");
+    };
+    drop(store);
+
+    let mut store = ClipboardStore::open(
+        &history,
+        CapturePolicy::default(),
+        Vault::open_existing_passphrase(&vault, PASSPHRASE).unwrap(),
+    )
+    .unwrap();
+    let preview = std::thread::spawn(store.image_preview_job(record.item.id).unwrap())
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(preview.dimensions(), (1280, 320));
+    let item = store.decrypt_item(record.item.id).unwrap();
+    assert_eq!(
+        item.content,
+        ClipboardContent::Image {
+            bytes: original,
+            encoding: ImageEncoding::Dib,
+            width,
+            height,
+        }
+    );
+}
 
 fn assert_no_plaintext(root: &Path) {
     for entry in fs::read_dir(root).expect("list test profile") {

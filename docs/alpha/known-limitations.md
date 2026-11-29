@@ -123,9 +123,9 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   There is no cross-user/machine recovery or backup migration yet.
 - **Clipboard capture is a poll, not an OS listener.** History has a split
   search/preview UI and a 700 ms UI-thread poll. There is no platform clipboard
-  event stream. Windows captures CF_DIB/CF_DIBV5 images as bounded, downscaled
-  PNGs with dimensions; macOS/Linux image capture is still unsupported. Image
-  copy is implemented through `arboard`, but automatic image insertion is not;
+  event stream. Windows captures and restores original PNG, CF_DIB and CF_DIBV5
+  image data within the history quota; only previews are downscaled. macOS/Linux
+  image capture and copy are unsupported. Automatic image insertion is not implemented;
   file-list insertion is also unsupported. Link rows are detected from an `http(s)://` first
   line; copying a new link prefetches it, and selecting one also fetches
   bounded page metadata, favicon and OpenGraph image from the public host. That

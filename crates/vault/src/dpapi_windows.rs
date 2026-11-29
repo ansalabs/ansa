@@ -50,7 +50,11 @@ unsafe extern "system" {
 }
 
 /// Seal plaintext to the current Windows user, bound to `entropy`.
-pub(crate) fn protect(plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, VaultError> {
+pub(crate) fn protect(
+    plaintext: &[u8],
+    entropy: &[u8],
+    limit: usize,
+) -> Result<Vec<u8>, VaultError> {
     let input_len = u32::try_from(plaintext.len()).map_err(|_| VaultError::LimitExceeded {
         kind: "plaintext",
         limit: MAX_PLAINTEXT_BYTES,
@@ -92,12 +96,16 @@ pub(crate) fn protect(plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, Vault
     if succeeded == 0 {
         return Err(protect_error());
     }
-    take_output(output, MAX_SEALED_FILE_BYTES, false)
+    take_output(output, limit, false)
 }
 
 /// Unseal a DPAPI-protected blob with the current Windows user, using the same
 /// `entropy` that was supplied at protection time.
-pub(crate) fn unprotect(ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, VaultError> {
+pub(crate) fn unprotect(
+    ciphertext: &[u8],
+    entropy: &[u8],
+    limit: usize,
+) -> Result<Vec<u8>, VaultError> {
     let input_len = u32::try_from(ciphertext.len()).map_err(|_| VaultError::LimitExceeded {
         kind: "ciphertext",
         limit: MAX_SEALED_FILE_BYTES,
@@ -138,7 +146,7 @@ pub(crate) fn unprotect(ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, Va
     if succeeded == 0 {
         return Err(unprotect_error());
     }
-    take_output(output, MAX_PLAINTEXT_BYTES, true)
+    take_output(output, limit, true)
 }
 
 fn take_output(output: DataBlob, limit: usize, sensitive: bool) -> Result<Vec<u8>, VaultError> {

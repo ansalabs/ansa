@@ -99,12 +99,14 @@ const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_MANIFEST_ALIASES: usize = ABSOLUTE_MAX_ITEMS + 512;
 const STORE_ID_CHARS: usize = 32;
 const TEMP_PREFIX: &str = ".tmp-history-";
-const ALIAS_PREFIX: &str = "ansa-clip-";
+const ALIAS_PREFIX: &str = ansa_vault::CLIPBOARD_SECRET_PREFIX;
 const ENVELOPE_MAGIC: &[u8; 4] = b"ACB1";
 const ENVELOPE_VERSION: u8 = 1;
 const FORMAT_TEXT: u8 = 1;
 const FORMAT_FILE_LIST: u8 = 2;
 const FORMAT_IMAGE: u8 = 3;
+const FORMAT_DIB: u8 = 4;
+const FORMAT_DIB_V5: u8 = 5;
 const MAX_ENVELOPE_BYTES: usize = 1000 * 1024;
 const MAX_FILE_ENTRIES: usize = 65_536;
 const MAX_PREVIEW_ENTRIES: usize = 32;
@@ -124,7 +126,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 ///
 /// [`VaultBackend`] is the production implementation. [`MemorySealBackend`] is
 /// an explicit test double and must not be used for real data.
-pub trait SealBackend {
+pub trait SealBackend: Send + Sync {
     /// Seal `plaintext` under `alias`.
     fn seal(&self, alias: &str, plaintext: &[u8]) -> Result<(), ClipboardError>;
     /// Seal `plaintext` under `alias` while removing `remove_aliases`.
@@ -668,7 +670,7 @@ fn load_manifest(root: &Path) -> Result<Manifest, ClipboardError> {
 /// A filtered, sealed clipboard history.
 pub struct ClipboardStore {
     root: PathBuf,
-    backend: Box<dyn SealBackend>,
+    backend: Arc<dyn SealBackend>,
     history: ClipboardHistory,
     previews: PreviewCache,
     locked: bool,
@@ -677,6 +679,8 @@ pub struct ClipboardStore {
     metadata_present: bool,
     directory_lock: Option<StoreLock>,
     last_memory_sequence: u64,
+    expected_replay: Option<(u64, std::time::Instant)>,
+    replay_sequence: u64,
 }
 
 impl fmt::Debug for ClipboardStore {
@@ -724,7 +728,7 @@ impl ClipboardStore {
         Self {
             root: root.to_owned(),
             locked: backend.is_locked(),
-            backend,
+            backend: backend.into(),
             history: ClipboardHistory::new(policy),
             previews: PreviewCache::default(),
             store_id: manifest.store_id.clone(),
@@ -732,6 +736,8 @@ impl ClipboardStore {
             metadata_present: false,
             directory_lock: None,
             last_memory_sequence: 0,
+            expected_replay: None,
+            replay_sequence: 0,
         }
     }
 
@@ -784,7 +790,7 @@ impl ClipboardStore {
         }
         let mut store = Self {
             root,
-            backend,
+            backend: backend.into(),
             history,
             previews: PreviewCache::default(),
             locked: false,
@@ -793,6 +799,8 @@ impl ClipboardStore {
             metadata_present: loaded.metadata_present,
             directory_lock: Some(lock),
             last_memory_sequence: 0,
+            expected_replay: None,
+            replay_sequence: 0,
         };
         if legacy {
             store.migrate_legacy()?;
@@ -893,6 +901,24 @@ impl ClipboardStore {
     /// Read and capture the current native selection. A locked, paused or
     /// private store does not ask the desktop for clipboard contents.
     pub fn capture_current(&mut self, now: u64) -> Result<CaptureReport, ClipboardError> {
+        #[cfg(windows)]
+        {
+            self.sync_lock();
+            if let Some(reason) = gate_rejection(self.capture_gate()) {
+                return Ok(CaptureReport::Skipped(reason));
+            }
+            let sequence = crate::windows::sequence();
+            if sequence != 0
+                && (self.last_memory_sequence == sequence
+                    || self
+                        .history
+                        .items()
+                        .iter()
+                        .any(|item| item.sequence == sequence))
+            {
+                return Ok(CaptureReport::Duplicate);
+            }
+        }
         self.capture_from(now, |policy| crate::native::read(Some(policy)))
     }
 
@@ -906,7 +932,35 @@ impl ClipboardStore {
             return Ok(CaptureReport::Skipped(reason));
         }
         let snapshot = read(self.history.policy())?;
+        if self.matches_replayed_text(&snapshot) {
+            return Ok(CaptureReport::Duplicate);
+        }
         self.capture(snapshot, now)
+    }
+
+    /// Mark a shell-owned text write on platforms without a write-side marker.
+    /// Suppress only the matching next native offer and its repeated polls.
+    pub fn expect_replayed_text(&mut self, text: &str) {
+        self.expected_replay = Some((
+            text_fingerprint(text),
+            std::time::Instant::now() + std::time::Duration::from_secs(2),
+        ));
+    }
+
+    fn matches_replayed_text(&mut self, snapshot: &ClipboardSnapshot) -> bool {
+        if snapshot.sequence != 0 && snapshot.sequence == self.replay_sequence {
+            return true;
+        }
+        self.replay_sequence = 0;
+        if let Some((fingerprint, expires)) = self.expected_replay.take()
+            && std::time::Instant::now() <= expires
+            && matches!(&snapshot.content, crate::SnapshotContent::Text(text)
+                if text_fingerprint(text) == fingerprint)
+        {
+            self.replay_sequence = snapshot.sequence;
+            return true;
+        }
+        false
     }
 
     fn capture_gate(&self) -> CaptureGate {
@@ -941,9 +995,12 @@ impl ClipboardStore {
         {
             return Ok(CaptureReport::Skipped(rejection));
         }
-        if !self.is_persistent()
-            && snapshot.sequence != 0
-            && snapshot.sequence == self.last_memory_sequence
+        if snapshot.sequence != 0
+            && (snapshot.sequence == self.last_memory_sequence
+                || self
+                    .items()
+                    .iter()
+                    .any(|item| item.sequence == snapshot.sequence))
         {
             return Ok(CaptureReport::Duplicate);
         }
@@ -966,12 +1023,17 @@ impl ClipboardStore {
         // `content` is dropped here and wipes its buffers.
         drop(content);
 
-        if plaintext.len() > MAX_ENVELOPE_BYTES {
+        let envelope_limit = if format == crate::ClipboardFormat::Image {
+            ansa_vault::MAX_CLIPBOARD_SECRET_BYTES
+        } else {
+            MAX_ENVELOPE_BYTES
+        };
+        if plaintext.len() > envelope_limit {
             let bytes = plaintext.len();
             wipe_bytes(&mut plaintext);
             return Err(ClipboardError::EnvelopeTooLarge {
                 bytes,
-                limit: MAX_ENVELOPE_BYTES,
+                limit: envelope_limit,
             });
         }
 
@@ -985,6 +1047,21 @@ impl ClipboardStore {
             confidence,
             summary,
         };
+        if let Some(id) = self.same_source_copy(&draft, &plaintext) {
+            wipe_bytes(&mut plaintext);
+            let item = candidate.record_copy(id, now, Some(sequence))?;
+            let evicted = candidate.prune_expired(now);
+            self.persist_history(&candidate)?;
+            self.history = candidate;
+            if !self.is_persistent() {
+                self.last_memory_sequence = sequence;
+            }
+            self.delete_evicted_payloads(&evicted);
+            return Ok(CaptureReport::Stored(CaptureRecord {
+                item,
+                evicted: evicted.into_iter().map(|item| item.id).collect(),
+            }));
+        }
         let inserted = match candidate.insert(draft, now) {
             Ok(inserted) => inserted,
             Err(HistoryError::DuplicateSequence) => {
@@ -1164,27 +1241,54 @@ impl ClipboardStore {
             // Metadata is committed first; deleting evicted ciphertext is
             // best-effort. A failed delete stays in the manifest as a
             // tombstone.
-            let mut manifest_changed = false;
-            for evicted in &evicted {
-                let alias = self.alias_for(evicted.id);
-                self.manifest.aliases.insert(alias.clone());
-                self.manifest.present = true;
-                manifest_changed = true;
-                if self.backend.delete(&alias).is_ok() {
-                    self.manifest.aliases.remove(&alias);
-                }
-                let _ = self.backend.delete(&legacy_alias_for(evicted.id));
-                self.previews.remove(evicted.id);
-            }
-            if manifest_changed {
-                let _ = self.persist_manifest();
-            }
+            self.delete_evicted_payloads(&evicted);
         }
 
         Ok(CaptureReport::Stored(CaptureRecord {
             item: inserted.item,
             evicted: evicted.into_iter().map(|item| item.id).collect(),
         }))
+    }
+
+    fn same_source_copy(&self, draft: &ItemDraft, payload: &[u8]) -> Option<u64> {
+        let source = draft
+            .source
+            .as_ref()
+            .filter(|_| draft.confidence != SourceConfidence::Unknown)?;
+        self.items()
+            .iter()
+            .filter(|item| {
+                item.format == draft.format
+                    && item.bytes == draft.bytes
+                    && item.summary == draft.summary
+                    && item.confidence != SourceConfidence::Unknown
+                    && item
+                        .source
+                        .as_ref()
+                        .is_some_and(|app| app.same_application(source))
+            })
+            .find_map(|item| {
+                let mut original = self.backend.open(&self.alias_for(item.id)).ok()?;
+                let matches = original == payload;
+                wipe_bytes(&mut original);
+                matches.then_some(item.id)
+            })
+    }
+
+    fn delete_evicted_payloads(&mut self, evicted: &[ClipboardItem]) {
+        for item in evicted {
+            let alias = self.alias_for(item.id);
+            self.manifest.aliases.insert(alias.clone());
+            self.manifest.present = true;
+            if self.backend.delete(&alias).is_ok() {
+                self.manifest.aliases.remove(&alias);
+            }
+            let _ = self.backend.delete(&legacy_alias_for(item.id));
+            self.previews.remove(item.id);
+        }
+        if !evicted.is_empty() {
+            let _ = self.persist_manifest();
+        }
     }
 
     /// Evict the oldest unpinned rows until the encoded in-memory total fits.
@@ -1258,22 +1362,39 @@ impl ClipboardStore {
             .get(id)
             .cloned()
             .ok_or(ClipboardError::ItemNotFound)?;
-        let mut plaintext = match self.backend.open(&self.alias_for(id)) {
-            Ok(plaintext) => plaintext,
+        let content = match open_content(self.backend.as_ref(), &self.alias_for(id), item.format) {
+            Ok(content) => content,
             Err(error) => {
                 self.sync_lock();
                 return Err(error);
             }
         };
-        let decoded = decode_payload(&plaintext);
-        wipe_bytes(&mut plaintext);
-        let content = decoded?;
-        if content.format() != item.format {
-            return Err(ClipboardError::CorruptHistory {
-                reason: "sealed payload format does not match metadata",
+        Ok(DecryptedItem { item, content })
+    }
+
+    /// Prepare a job that opens and downsizes a selected image off the UI thread.
+    /// Discard the result if the view or privacy state changes while it runs.
+    pub fn image_preview_job(
+        &mut self,
+        id: u64,
+    ) -> Result<impl FnOnce() -> Option<image::RgbaImage> + Send + 'static, ClipboardError> {
+        self.validate_unlocked()?;
+        if self.history.is_private_mode() {
+            return Err(ClipboardError::Locked);
+        }
+        let item = self.history.get(id).ok_or(ClipboardError::ItemNotFound)?;
+        if item.format != crate::ClipboardFormat::Image {
+            return Err(ClipboardError::InvalidArgument {
+                reason: "expected an image item",
             });
         }
-        Ok(DecryptedItem { item, content })
+        let backend = Arc::clone(&self.backend);
+        let alias = self.alias_for(id);
+        Ok(move || {
+            open_content(backend.as_ref(), &alias, crate::ClipboardFormat::Image)
+                .ok()?
+                .image_preview_rgba()
+        })
     }
 
     /// Return a bounded preview and cache it until lock.
@@ -1382,6 +1503,16 @@ impl ClipboardStore {
         Ok(evicted.into_iter().map(|item| item.id).collect())
     }
 
+    /// Update only the metadata after a successful copy from history.
+    pub fn record_copy(&mut self, id: u64, now: u64) -> Result<u64, ClipboardError> {
+        self.validate_unlocked()?;
+        let mut candidate = self.history.clone();
+        let item = candidate.record_copy(id, now, None)?;
+        self.persist_history(&candidate)?;
+        self.history = candidate;
+        Ok(item.copy_count)
+    }
+
     /// Pin or unpin an item.
     pub fn set_pinned(&mut self, id: u64, pinned: bool) -> Result<bool, ClipboardError> {
         self.validate_unlocked()?;
@@ -1474,6 +1605,8 @@ impl ClipboardStore {
 
     fn wipe_locked_memory(&mut self) {
         self.previews.clear();
+        self.expected_replay = None;
+        self.replay_sequence = 0;
         if !self.is_persistent() {
             self.history.clear();
             self.manifest.aliases.clear();
@@ -1911,14 +2044,47 @@ fn encode_payload(content: &ClipboardContent) -> Vec<u8> {
                 output.extend_from_slice(path.as_bytes());
             }
         }
-        ClipboardContent::Image { png, width, height } => {
-            output.push(FORMAT_IMAGE);
+        ClipboardContent::Image {
+            bytes,
+            encoding,
+            width,
+            height,
+        } => {
+            output.push(match encoding {
+                crate::ImageEncoding::Png => FORMAT_IMAGE,
+                crate::ImageEncoding::Dib => FORMAT_DIB,
+                crate::ImageEncoding::DibV5 => FORMAT_DIB_V5,
+            });
             output.extend_from_slice(&width.to_le_bytes());
             output.extend_from_slice(&height.to_le_bytes());
-            output.extend_from_slice(png);
+            output.extend_from_slice(bytes);
         }
     }
     output
+}
+
+fn text_fingerprint(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn open_content(
+    backend: &dyn SealBackend,
+    alias: &str,
+    format: crate::ClipboardFormat,
+) -> Result<ClipboardContent, ClipboardError> {
+    let mut plaintext = backend.open(alias)?;
+    let content = decode_payload(&plaintext);
+    wipe_bytes(&mut plaintext);
+    let content = content?;
+    if content.format() != format {
+        return Err(ClipboardError::CorruptHistory {
+            reason: "sealed payload format does not match metadata",
+        });
+    }
+    Ok(content)
 }
 
 fn decode_payload(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
@@ -1975,7 +2141,7 @@ fn decode_payload(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
             }
             Ok(ClipboardContent::FileList(paths))
         }
-        FORMAT_IMAGE => {
+        format @ (FORMAT_IMAGE | FORMAT_DIB | FORMAT_DIB_V5) => {
             let mut offset = 6usize;
             let width = read_u32(bytes, &mut offset)?;
             let height = read_u32(bytes, &mut offset)?;
@@ -1984,14 +2150,24 @@ fn decode_payload(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
                     reason: "image dimensions are zero",
                 });
             }
-            let png = bytes
+            let bytes = bytes
                 .get(offset..)
                 .filter(|value| !value.is_empty())
                 .ok_or(ClipboardError::MalformedPayload {
                     reason: "image payload is missing",
                 })?
                 .to_vec();
-            Ok(ClipboardContent::Image { png, width, height })
+            let encoding = match format {
+                FORMAT_DIB => crate::ImageEncoding::Dib,
+                FORMAT_DIB_V5 => crate::ImageEncoding::DibV5,
+                _ => crate::ImageEncoding::Png,
+            };
+            Ok(ClipboardContent::Image {
+                bytes,
+                encoding,
+                width,
+                height,
+            })
         }
         _ => Err(ClipboardError::MalformedPayload {
             reason: "envelope format tag is unknown",
@@ -2031,6 +2207,10 @@ mod tests {
             format: ClipboardFormat::Text,
             bytes: text.len(),
             captured_at: id,
+            copy_count: 1,
+            first_copied_at: None,
+            last_copied_at: None,
+            copy_order: 0,
             sequence: id,
             source: None,
             confidence: SourceConfidence::Unknown,
@@ -2074,6 +2254,100 @@ mod tests {
         let store =
             ClipboardStore::open_with_backend(dir, policy, Box::new(backend)).expect("store opens");
         (store, handle)
+    }
+
+    #[test]
+    fn history_copy_moves_the_same_row_and_suppresses_its_native_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, backend) = open_store(dir.path(), CapturePolicy::default());
+        assert!(store.capture(text(1, "first"), 10).unwrap().is_stored());
+        assert!(store.capture(text(2, "second"), 10).unwrap().is_stored());
+        let id = store.items()[1].id;
+        assert!(store.set_pinned(id, true).unwrap());
+        assert_eq!(store.record_copy(id, 10).unwrap(), 1);
+        assert_eq!(store.record_copy(id, 10).unwrap(), 1);
+        assert_eq!(store.items()[0].id, id);
+        assert!(store.items()[0].pinned);
+        assert_eq!(store.items().len(), 2);
+
+        store.expect_replayed_text("first");
+        for _ in 0..2 {
+            assert_eq!(
+                store.capture_from(10, |_| Ok(text(3, "first"))).unwrap(),
+                CaptureReport::Duplicate
+            );
+        }
+        assert!(
+            store
+                .capture_from(10, |_| Ok(text(4, "other application")))
+                .unwrap()
+                .is_stored()
+        );
+        drop(store);
+
+        let mut reopened = ClipboardStore::open_with_backend(
+            dir.path(),
+            CapturePolicy::default(),
+            Box::new(backend),
+        )
+        .unwrap();
+        assert_eq!(reopened.items()[1].id, id);
+        assert_eq!(reopened.items()[1].copy_count, 1);
+        assert_eq!(
+            reopened.decrypt_item(id).unwrap().content,
+            ClipboardContent::text("first")
+        );
+    }
+
+    #[test]
+    fn existing_history_metadata_defaults_to_one_copy() {
+        let mut item = serde_json::to_value(legacy_item(7, "old item")).unwrap();
+        let fields = item.as_object_mut().unwrap();
+        fields.remove("copy_count");
+        fields.remove("copy_order");
+        fields.remove("first_copied_at");
+        fields.remove("last_copied_at");
+        let migrated: ClipboardItem = serde_json::from_value(item).unwrap();
+        assert_eq!(migrated.copy_count, 1);
+        assert_eq!(migrated.recency(), (7, 7));
+    }
+
+    #[test]
+    fn identical_content_groups_only_within_the_same_source_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, backend) = open_store(dir.path(), CapturePolicy::default());
+        let editor = crate::SourceApp::windows_executable(r"C:\Editor\editor.exe").unwrap();
+        let other = crate::SourceApp::windows_executable(r"C:\Other\editor.exe").unwrap();
+        for (sequence, source) in [(1, &editor), (2, &other), (3, &editor)] {
+            let copy = text(sequence, "same content")
+                .with_source(source.clone(), SourceConfidence::Probable);
+            assert!(store.capture(copy, sequence * 10).unwrap().is_stored());
+        }
+        assert_eq!(store.items().len(), 2);
+        assert_eq!(store.items()[0].id, 1);
+        assert_eq!(store.items()[0].copy_count, 2);
+        assert_eq!(store.items()[0].first_copied_at, Some(10));
+        assert_eq!(store.items()[0].last_copied_at, Some(30));
+        assert_eq!(store.items()[1].copy_count, 1);
+        assert_eq!(store.record_copy(1, 50).unwrap(), 2);
+        drop(store);
+
+        let store = ClipboardStore::open_with_backend(
+            dir.path(),
+            CapturePolicy::default(),
+            Box::new(backend),
+        )
+        .unwrap();
+        assert_eq!(store.items()[0].last_copied_at, Some(30));
+        assert!(
+            store.items()[0]
+                .source
+                .as_ref()
+                .unwrap()
+                .same_application(&editor)
+        );
+        let metadata = fs::read_to_string(dir.path().join("history.json")).unwrap();
+        assert!(!metadata.contains("C:\\\\Editor"));
     }
 
     /// Test backend that reports no encoded budget at open and enables one
@@ -2308,14 +2582,15 @@ mod tests {
         let decrypted = store.decrypt_item(record.item.id).expect("decrypt image");
         match &decrypted.content {
             ClipboardContent::Image {
-                png: actual,
+                bytes: actual,
+                encoding: crate::ImageEncoding::Png,
                 width,
                 height,
             } => {
                 assert_eq!(actual, &png);
                 assert_eq!((*width, *height), (3, 2));
             }
-            ClipboardContent::Text(_) | ClipboardContent::FileList(_) => {
+            _ => {
                 panic!("wrong content")
             }
         }
@@ -2534,10 +2809,9 @@ mod tests {
             "a volatile-budget backend must not use disk metadata"
         );
 
-        // Synthetic, non-sensitive payloads at the default per-item limit. The
-        // plaintext history quota admits 64 of them exactly (8 MiB), but the
-        // hex-encoded volatile vault envelope does not, so capture must evict
-        // an unpinned row before sealing.
+        // At the default text limit, 64 payloads use 8 MiB of plaintext. The
+        // hex-encoded volatile vault envelope needs more than 16 MiB, so capture
+        // must evict an unpinned row before sealing.
         let fill = "x".repeat(crate::model::DEFAULT_MAX_ITEM_BYTES);
         let first = store.capture(text(1, &fill), 1).expect("capture");
         let CaptureReport::Stored(first) = first else {

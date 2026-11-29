@@ -22,15 +22,20 @@ pub const ABSOLUTE_MAX_ITEMS: usize = 4096;
 /// not allowed; history is a convenience cache, not an archive).
 pub const ABSOLUTE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// Hard ceiling on one captured item. The vault accepts 1 MiB of plaintext, so
-/// this leaves room for the binary envelope and metadata.
+/// Hard ceiling on one captured text or file-list item, leaving room for framing.
 pub const ABSOLUTE_MAX_ITEM_BYTES: usize = 900 * 1024;
+/// Hard ceiling on one original image, leaving room for the sealed envelope.
+pub const MAX_IMAGE_BYTES: usize = ansa_vault::MAX_CLIPBOARD_SECRET_BYTES - 64;
 
-/// Default policy: 200 items, 8 MiB total, 128 KiB per item, 7 days.
+/// Default entry count.
 pub const DEFAULT_MAX_ITEMS: usize = 200;
-/// Default total byte quota.
-pub const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
-/// Default per-item byte limit.
+/// Default total byte quota; Windows reserves room for full-resolution captures.
+pub const DEFAULT_MAX_BYTES: usize = if cfg!(windows) {
+    ABSOLUTE_MAX_BYTES
+} else {
+    8 * 1024 * 1024
+};
+/// Default per-item limit for text and file lists.
 pub const DEFAULT_MAX_ITEM_BYTES: usize = 128 * 1024;
 /// Default maximum age in seconds (7 days).
 pub const DEFAULT_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
@@ -45,11 +50,7 @@ pub const MAX_SOURCE_APP_CHARS: usize = 64;
 const MIN_MAX_AGE_SECS: u64 = 1;
 const MAX_MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
 
-/// The clipboard formats this build models.
-///
-/// `Image` exists so the adapter and policy can report it explicitly; image
-/// capture is not implemented and `Image` snapshots are rejected with
-/// [`crate::filter::CaptureRejection::ImageUnsupported`].
+/// Clipboard formats recognized by the history model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipboardFormat {
@@ -57,7 +58,7 @@ pub enum ClipboardFormat {
     Text,
     /// Local file paths.
     FileList,
-    /// `CF_DIB`/`CF_DIBV5`; modelled but unsupported for capture.
+    /// Image data, currently captured by the Windows adapter.
     Image,
 }
 
@@ -110,13 +111,21 @@ impl SourceConfidence {
 
 /// A bounded, sanitized application identifier.
 ///
-/// Only a process image stem such as `Code` or `explorer` is representable.
-/// Full paths, command lines and window titles are rejected because they can
-/// contain user content.
+/// The display identifier is a bounded process name or bundle identifier.
+/// Executable paths can distinguish identically named apps via a digest, but
+/// paths, command lines and window titles are never stored as source metadata.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(try_from = "SourceAppWire", into = "SourceAppWire")]
 pub struct SourceApp {
     name: String,
+    executable: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SourceAppWire {
+    Name(String),
+    Executable { name: String, key: [u8; 32] },
 }
 
 impl SourceApp {
@@ -140,10 +149,41 @@ impl SourceApp {
         }
         Some(Self {
             name: name.to_owned(),
+            executable: None,
         })
     }
 
-    /// The sanitized process image stem.
+    /// Identify a Windows application by its executable without retaining
+    /// the path in clipboard history.
+    #[must_use]
+    pub fn windows_executable(path: &str) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+
+        let filename = path.rsplit(['\\', '/']).next()?;
+        let stem = std::path::Path::new(filename).file_stem()?.to_str()?;
+        let mut app = Self::new(stem)?;
+        let normalized = path.replace('/', "\\").to_lowercase();
+        app.executable = Some(Sha256::digest(normalized.as_bytes()).into());
+        Some(app)
+    }
+
+    /// Identify a Unix executable without storing its path in history.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn linux_executable(path: &std::path::Path) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let mut app = Self::new(path.file_name()?.to_str()?)?;
+        app.executable = Some(Sha256::digest(path.as_os_str().as_encoded_bytes()).into());
+        Some(app)
+    }
+
+    /// Compare app identities independently of display names and casing.
+    #[must_use]
+    pub fn same_application(&self, other: &Self) -> bool {
+        self.executable == other.executable && self.name.eq_ignore_ascii_case(&other.name)
+    }
+
+    /// The sanitized process name or bundle identifier.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -159,12 +199,38 @@ impl fmt::Debug for SourceApp {
     }
 }
 
+impl TryFrom<SourceAppWire> for SourceApp {
+    type Error = String;
+
+    fn try_from(value: SourceAppWire) -> Result<Self, Self::Error> {
+        let (name, executable) = match value {
+            SourceAppWire::Name(name) => (name, None),
+            SourceAppWire::Executable { name, key } => (name, Some(key)),
+        };
+        let mut app = Self::new(&name)
+            .ok_or_else(|| "source application name is not a bounded identifier".to_owned())?;
+        app.executable = executable;
+        Ok(app)
+    }
+}
+
+impl From<SourceApp> for SourceAppWire {
+    fn from(value: SourceApp) -> Self {
+        match value.executable {
+            Some(key) => Self::Executable {
+                name: value.name,
+                key,
+            },
+            None => Self::Name(value.name),
+        }
+    }
+}
+
 impl TryFrom<String> for SourceApp {
     type Error = String;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::new(&value)
-            .ok_or_else(|| "source application name is not a bounded identifier".into())
+        Self::try_from(SourceAppWire::Name(value))
     }
 }
 
@@ -223,8 +289,20 @@ pub struct ClipboardItem {
     pub format: ClipboardFormat,
     /// Payload byte length as observed before encryption.
     pub bytes: usize,
-    /// Caller-supplied capture time in seconds. Used only for ordering and age.
+    /// Time of the most recent copy in seconds.
     pub captured_at: u64,
+    /// Number of copies, including the original capture.
+    #[serde(default = "initial_copy_count")]
+    pub copy_count: u64,
+    /// First observed copy in the source app, independent of history reuse.
+    #[serde(default)]
+    pub first_copied_at: Option<u64>,
+    /// Most recent observed copy in the source app.
+    #[serde(default)]
+    pub last_copied_at: Option<u64>,
+    /// Tie-breaker for history items copied during the same second.
+    #[serde(default)]
+    pub copy_order: u64,
     /// Native selection generation, or `0` when unavailable.
     pub sequence: u64,
     /// Sanitized source application, if attribution was available.
@@ -237,7 +315,14 @@ pub struct ClipboardItem {
     pub summary: ItemSummary,
 }
 
+const fn initial_copy_count() -> u64 {
+    1
+}
+
 impl ClipboardItem {
+    pub(crate) fn recency(&self) -> (u64, u64) {
+        (self.captured_at, self.copy_order.max(self.id))
+    }
     /// A short, content-free description for UI and diagnostics.
     #[must_use]
     pub fn description(&self) -> String {
@@ -252,7 +337,12 @@ impl ClipboardItem {
     }
 
     fn is_consistent(&self) -> bool {
-        if self.id == 0 || self.bytes == 0 || self.bytes > ABSOLUTE_MAX_ITEM_BYTES {
+        let limit = if self.format == ClipboardFormat::Image {
+            MAX_IMAGE_BYTES
+        } else {
+            ABSOLUTE_MAX_ITEM_BYTES
+        };
+        if self.id == 0 || self.bytes == 0 || self.bytes > limit || self.copy_count == 0 {
             return false;
         }
         if self.source.is_none() && self.confidence != SourceConfidence::Unknown {
@@ -282,7 +372,8 @@ pub struct CapturePolicy {
     pub max_items: usize,
     /// Maximum total payload bytes of stored items.
     pub max_bytes: usize,
-    /// Maximum payload bytes of one item.
+    /// Maximum payload bytes of one text or file-list item. Images use their
+    /// own ceiling and still count toward `max_bytes`.
     pub max_item_bytes: usize,
     /// Maximum age in seconds. `0` disables age expiry.
     pub max_age_secs: u64,
@@ -316,6 +407,15 @@ impl Default for CapturePolicy {
 }
 
 impl CapturePolicy {
+    /// Images have a separate ceiling and count toward the aggregate quota.
+    pub(crate) fn item_byte_limit(&self, format: ClipboardFormat) -> usize {
+        if format == ClipboardFormat::Image {
+            MAX_IMAGE_BYTES.min(self.max_bytes)
+        } else {
+            self.max_item_bytes
+        }
+    }
+
     /// Construct the default policy.
     #[must_use]
     pub fn new() -> Self {
@@ -451,7 +551,7 @@ impl ClipboardHistory {
                 return Err(HistoryError::Corrupt("duplicate item identifier"));
             }
             seen.push(item.id);
-            max_id = max_id.max(item.id);
+            max_id = max_id.max(item.id).max(item.copy_order);
             total_bytes = total_bytes
                 .checked_add(item.bytes)
                 .ok_or(HistoryError::Corrupt("item byte total overflowed"))?;
@@ -465,6 +565,15 @@ impl ClipboardHistory {
             return Err(HistoryError::Corrupt("item identifier space is exhausted"));
         }
         let mut items = items;
+        for item in &mut items {
+            if item.first_copied_at.is_none() {
+                // Older versions counted reuses from Ansa and only saved the
+                // latest activity date. No source-copy count can be recovered.
+                item.copy_count = initial_copy_count();
+                item.first_copied_at = Some(item.captured_at);
+                item.last_copied_at = Some(item.captured_at);
+            }
+        }
         sort_items(&mut items);
         Ok(Self {
             policy: policy.normalized(),
@@ -580,7 +689,7 @@ impl ClipboardHistory {
         if self.next_id == u64::MAX {
             return Err(HistoryError::IdExhausted);
         }
-        if draft.bytes == 0 || draft.bytes > self.policy.max_item_bytes {
+        if draft.bytes == 0 || draft.bytes > self.policy.item_byte_limit(draft.format) {
             return Err(HistoryError::InvalidItem(
                 "item is empty or exceeds the per-item limit",
             ));
@@ -619,6 +728,10 @@ impl ClipboardHistory {
             format: draft.format,
             bytes: draft.bytes,
             captured_at: draft.captured_at,
+            copy_count: initial_copy_count(),
+            first_copied_at: Some(draft.captured_at),
+            last_copied_at: Some(draft.captured_at),
+            copy_order: 0,
             sequence: draft.sequence,
             source: draft.source,
             confidence: draft.confidence,
@@ -658,6 +771,41 @@ impl ClipboardHistory {
         self.total_bytes = total_bytes;
         self.next_id += 1;
         Ok(InsertedItems { item, evicted })
+    }
+
+    pub(crate) fn record_copy(
+        &mut self,
+        id: u64,
+        now: u64,
+        source_sequence: Option<u64>,
+    ) -> Result<ClipboardItem, HistoryError> {
+        let recency_time = self
+            .items
+            .first()
+            .map_or(now, |item| now.max(item.captured_at));
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or(HistoryError::InvalidItem("item no longer exists"))?;
+        let next = self
+            .next_id
+            .checked_add(1)
+            .filter(|next| *next < u64::MAX)
+            .ok_or(HistoryError::IdExhausted)?;
+        item.first_copied_at.get_or_insert(item.captured_at);
+        item.last_copied_at.get_or_insert(item.captured_at);
+        item.captured_at = recency_time;
+        item.copy_order = self.next_id;
+        if let Some(sequence) = source_sequence {
+            item.sequence = sequence;
+            item.last_copied_at = Some(now);
+            item.copy_count = item.copy_count.saturating_add(1);
+        }
+        let item = item.clone();
+        self.next_id = next;
+        sort_items(&mut self.items);
+        Ok(item)
     }
 
     /// Pin or unpin an item. Returns `false` when the id is unknown.
@@ -744,12 +892,7 @@ impl ClipboardHistory {
 }
 
 fn sort_items(items: &mut [ClipboardItem]) {
-    items.sort_by(|left, right| {
-        right
-            .captured_at
-            .cmp(&left.captured_at)
-            .then_with(|| right.id.cmp(&left.id))
-    });
+    items.sort_by_key(|item| std::cmp::Reverse(item.recency()));
 }
 
 fn oldest_unpinned_index(items: &[ClipboardItem]) -> Option<usize> {
@@ -757,7 +900,7 @@ fn oldest_unpinned_index(items: &[ClipboardItem]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, item)| !item.pinned)
-        .min_by_key(|(_, item)| (item.captured_at, item.id))
+        .min_by_key(|(_, item)| item.recency())
         .map(|(index, _)| index)
 }
 
@@ -1044,6 +1187,10 @@ mod tests {
             format: ClipboardFormat::Text,
             bytes: 10,
             captured_at: 1,
+            copy_count: 1,
+            first_copied_at: Some(1),
+            last_copied_at: Some(1),
+            copy_order: 0,
             sequence: 1,
             source: None,
             confidence: SourceConfidence::Unknown,

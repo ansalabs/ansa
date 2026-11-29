@@ -12,13 +12,13 @@ host must stop polling on OS lock and call `store.lock()`; it must also drop any
 decrypted previews or content it owns. Neither probing capabilities nor
 obtaining a snapshot alone is evidence of a successful capture. This work does
 not wire a desktop polling or lock-event handler. Windows additionally captures
-CF_DIB/CF_DIBV5 as a bounded PNG with dimensions; the table below covers the
+original PNG, CF_DIB and CF_DIBV5 bytes with dimensions; the table below covers the
 non-Windows adapters.
 
 | Transport | Text | Files | Image | Attribution |
 | --- | --- | --- | --- | --- |
 | macOS AppKit | `public.utf8-plain-text`, subject to OS pasteboard access | `public.file-url` per item, local URLs only | Unsupported; pixels never requested | `NSWorkspace` frontmost bundle ID, Probable or Unknown |
-| Local X11 | `CLIPBOARD` with XFixes ≥ 2 and usable `TARGETS`; UTF-8 MIME, `UTF8_STRING`, or valid UTF-8 `text/plain` | `text/uri-list` with local file URLs | Unsupported; pixels never requested | Focused window's `_NET_WM_PID` resolved to the executable basename, Probable or Unknown |
+| Local X11 | `CLIPBOARD` with XFixes ≥ 2 and usable `TARGETS`; UTF-8 MIME, `UTF8_STRING`, or valid UTF-8 `text/plain` | `text/uri-list` with local file URLs | Unsupported; pixels never requested | Selection owner's `_NET_WM_PID` resolved to the executable, Probable or Unknown |
 | Native Wayland (one seat) | A compositor that exposes `ext-data-control-v1` or `wlr-data-control-unstable-v1`; same UTF-8 forms as X11 | `text/uri-list` with local file URLs | Unsupported; pixels never requested | Unknown: neither data-control protocol identifies the source app |
 | Wayland without an accessible protocol or single seat | Unsupported with a reason; no XWayland fallback | Unsupported with a reason | Unsupported | Unknown |
 
@@ -515,9 +515,13 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
   exclusion marker. On Linux a fixture producer must advertise both its text
   type and `x-kde-passwordManagerHint` on the same selection. Also exercise
   an unmarked sensitive fixture, e.g. `password=synthetic-do-not-store`.
-- **Image:** on Windows copy a synthetic bitmap image (no text/file type) and
-  verify a stored PNG, exact dimensions, `Image (W×H)` preview and a centered
-  uncropped preview. On macOS/X11/Wayland use a synthetic image-only offer and
+- **Image:** on Windows copy a synthetic image larger than 1280 px on one side
+  (no text/file type). Verify a centered, uncropped preview, the original
+  `Image (W×H)` dimensions, and matching pixels after Copy and manual paste.
+  For a registered PNG offer, compare the original PNG bytes after Copy.
+  Then take a screenshot with Snipping Tool and verify the Source row shows
+  `Snipping Tool` with its icon rather than an unknown/ownerless app.
+  On macOS/X11/Wayland use a synthetic image-only offer and
   verify the explicit unsupported reason and zero new payloads. **Unavailable:**
   use a real Wayland desktop where neither protocol is exposed to the client,
   with XWayland also present, and confirm no silent fallback.
@@ -558,7 +562,10 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
 - Source attribution is a hint: X11 `_NET_WM_PID` can be spoofed or stale and
   the executable basename can be missing; Wayland is always Unknown; macOS
   reports the frontmost bundle ID, which may not be the copying application.
-  Content scanning never depends on attribution.
+  Windows uses the clipboard owner process, with a WinRT package-family-name
+  fallback for Snipping Tool images flushed through a system broker; an
+  undecidable owner is shown as a generic window icon. Content scanning never
+  depends on attribution.
 - X11 ownership can change without an XFixes ownership transition only if an
   owner mutates its own selection in place; that is not detectable without
   fingerprinting plaintext. The same live generation may therefore suppress a
@@ -580,9 +587,10 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
   with write access to the store directory can alter metadata or alias
   ownership; sealed payloads remain vault-encrypted, but the app cannot prove
   metadata integrity against such an attacker.
-- Windows image capture is bounded and lossy: DIB pixels are decoded, resized
-  to at most 1280 px and re-encoded as PNG until they fit the sealed item
-  budget; original encoding, animation and colour profile are not preserved.
+- Windows preserves one original supported image representation up to the
+  history quota. A separate thumbnail may be resized to 1280 px; it is never
+  used for Copy. The PNG copy path can additionally publish a bitmap for
+  applications that do not read PNG.
   OCR, automatic image insertion, file promises, legacy X11 encodings, primary
   selection, remote X11, drag-and-drop and mixed remote file lists are
   unsupported. The crate also does not wire polling or OS lock events; the host

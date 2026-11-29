@@ -8,8 +8,9 @@
 //! the shell does not need a new `CommandKind` for UI navigation. Global search
 //! still sees the same features through `ansa_alpha` providers.
 
-use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ansa_alpha::{
     ScriptService, SnippetService, clipboard_provider, script_provider, snippet_provider,
@@ -25,11 +26,11 @@ use ansa_platform_api::window::{WindowAction, WindowInfo, list_windows};
 use ansa_scripts::{RunId, ScriptEvent, ScriptId, ScriptLibrary, ScriptRunner};
 use ansa_snippets::{PlaceholderContext, SnippetId, SnippetLibrary, expand_placeholders};
 use ansa_storage::{SettingKey, SettingValue};
-use gpui::{ClipboardItem, Context, Window};
+use gpui::{ClipboardItem, Context, RenderImage, Window};
 
 use crate::views::clipboard::{
     ClipboardAction, ClipboardKind, ClipboardMode, ClipboardPreview, ClipboardRow, ClipboardStatus,
-    ClipboardTypeFilter, LinkPreview, LinkPreviewStatus,
+    ClipboardTypeFilter, ImagePreview, LinkPreview, LinkPreviewStatus,
 };
 use crate::views::scripts::{
     ConsoleStream, ScriptAction, ScriptConsoleEvent, ScriptIntent, ScriptRow, ScriptsMode,
@@ -45,7 +46,7 @@ pub(crate) const MAX_CLIPBOARD_PREVIEW_CHARS: usize = 64 * 1024;
 /// One keyboard action in the clipboard action menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClipboardMenuAction {
-    Paste,
+    CopyAndClose,
     Copy,
     Pin,
     Delete,
@@ -265,7 +266,9 @@ fn clipboard_row_view(row: &ClipboardRow, selected: bool) -> FeatureRowView {
         title: one_line(&row.label, 120),
         subtitle: format!(
             "{} · {}{}",
-            row.source.as_deref().unwrap_or("unknown source"),
+            row.source
+                .as_ref()
+                .map_or("unknown source", ansa_clipboard::SourceApp::name),
             row.summary,
             if row.pinned { " · pinned" } else { "" }
         ),
@@ -331,6 +334,9 @@ pub(crate) struct LocalFeatures {
     pub(crate) clipboard_menu: Option<usize>,
     pub(crate) clipboard_type_open: bool,
     pub(crate) link_cache: HashMap<String, LinkPreview>,
+    image_previews: VecDeque<(u64, Option<Arc<RenderImage>>)>,
+    image_preview_running: bool,
+    image_preview_generation: u64,
     pub(crate) link_loading: HashSet<String>,
     pub(crate) snippets_attempted: bool,
     pub(crate) scripts_attempted: bool,
@@ -353,6 +359,9 @@ impl Default for LocalFeatures {
             clipboard_menu: None,
             clipboard_type_open: false,
             link_cache: HashMap::new(),
+            image_previews: VecDeque::new(),
+            image_preview_running: false,
+            image_preview_generation: 0,
             link_loading: HashSet::new(),
             snippets_attempted: false,
             scripts_attempted: false,
@@ -387,7 +396,9 @@ fn clipboard_rows(matches: &[ansa_clipboard::ClipboardMatch]) -> Vec<ClipboardRo
                 }
                 _ => (None, None),
             };
-            let url = (kind == crate::views::clipboard::ClipboardKind::Link).then(|| {
+            let complete_first_line = hit.preview.contains('\n')
+                || characters.is_none_or(|count| count <= ansa_clipboard::SEARCH_PREVIEW_CHARS);
+            let url = (kind == ClipboardKind::Link && complete_first_line).then(|| {
                 hit.preview
                     .lines()
                     .next()
@@ -400,11 +411,7 @@ fn clipboard_rows(matches: &[ansa_clipboard::ClipboardMatch]) -> Vec<ClipboardRo
                 preview: hit.preview.clone(),
                 label,
                 kind,
-                source: hit
-                    .item
-                    .source
-                    .as_ref()
-                    .map(|source| source.name().to_owned()),
+                source: hit.item.source.clone(),
                 format: hit.item.format.label().to_owned(),
                 summary: hit.item.summary.label(),
                 characters,
@@ -412,6 +419,9 @@ fn clipboard_rows(matches: &[ansa_clipboard::ClipboardMatch]) -> Vec<ClipboardRo
                 url,
                 pinned: hit.item.pinned,
                 captured_at: hit.item.captured_at,
+                first_copied_at: hit.item.first_copied_at.unwrap_or(hit.item.captured_at),
+                last_copied_at: hit.item.last_copied_at.unwrap_or(hit.item.captured_at),
+                copy_count: hit.item.copy_count,
             }
         })
         .collect()
@@ -533,7 +543,8 @@ impl crate::Launcher {
         let Some(service) = self.local.clipboard.as_mut() else {
             return;
         };
-        let mut stored = None;
+        let mut stored = false;
+        let mut stored_text = None;
         match service.poll(unix_now()) {
             Ok(ansa_clipboard::CaptureReport::Stored(record)) => {
                 self.local.warning = None;
@@ -545,14 +556,17 @@ impl crate::Launcher {
                         mode.set_rows(clipboard_rows(&matches));
                     }
                 }
-                stored = Some(record.item.id);
+                stored = true;
+                if record.item.format == ansa_clipboard::ClipboardFormat::Text {
+                    stored_text = Some(record.item.id);
+                }
             }
             Ok(_) => {}
             Err(error) => {
                 self.local.warning = Some(format!("Clipboard capture: {error}"));
             }
         }
-        let prefetch = stored.and_then(|id| {
+        let prefetch = stored_text.and_then(|id| {
             self.local.clipboard.as_mut().and_then(|service| {
                 let decrypted = service.store_mut().decrypt_item(id).ok()?;
                 let ClipboardContent::Text(text) = &decrypted.content else {
@@ -569,10 +583,11 @@ impl crate::Launcher {
             // instant. Only one bounded fetch is started per new link.
             self.start_link_preview_fetch(url, cx);
         }
-        if stored.is_some() {
+        if stored {
             self.load_clipboard_preview(cx);
             cx.notify();
         }
+        self.warm_image_previews(cx);
     }
 
     /// Recomputes the feature mode from the root query.
@@ -599,6 +614,7 @@ impl crate::Launcher {
         }
         if kind == FeatureKind::Clipboard {
             self.refresh_clipboard_rows(&rest, cx);
+            self.warm_image_previews(cx);
             if switching {
                 self.prefetch_visible_links(cx);
             }
@@ -734,6 +750,23 @@ impl crate::Launcher {
 
     /// Loads the full selected-item preview from the sealed store.
     pub(crate) fn load_clipboard_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(service) = self.local.clipboard.as_ref() {
+            let state = service.state();
+            if state.locked || state.private_mode {
+                self.clear_image_previews(cx);
+                if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+                    mode.set_preview(None);
+                }
+                return;
+            }
+            self.local.image_previews.retain(|(id, image)| {
+                let keep = service.items().iter().any(|item| item.id == *id);
+                if !keep && let Some(image) = image {
+                    cx.drop_image(Arc::clone(image), None);
+                }
+                keep
+            });
+        }
         let row = match self.local.mode.as_ref() {
             Some(FeatureMode::Clipboard(mode)) => mode.selected().cloned(),
             _ => None,
@@ -744,6 +777,10 @@ impl crate::Launcher {
             }
             return;
         };
+        if row.kind == ClipboardKind::Image {
+            self.load_image_preview(row, cx);
+            return;
+        }
         let decrypted = match self.local.clipboard.as_mut() {
             Some(service) => service.store_mut().decrypt_item(row.id),
             None => return,
@@ -751,7 +788,6 @@ impl crate::Launcher {
         let mut text;
         let mut url = row.url.clone();
         let mut characters = row.characters;
-        let mut image = None;
         match decrypted {
             Ok(decrypted) => match &decrypted.content {
                 ClipboardContent::Text(value) => {
@@ -765,18 +801,11 @@ impl crate::Launcher {
                     text = paths.join("\n");
                     characters = characters.or_else(|| Some(text.chars().count()));
                 }
-                ClipboardContent::Image { png, width, height } => {
-                    text = format!("Image ({width}×{height})");
-                    characters = Some(0);
-                    image = Some(crate::link_preview::PreviewImage {
-                        png: png.clone(),
-                        width: *width,
-                        height: *height,
-                    });
-                }
+                ClipboardContent::Image { .. } => return,
             },
             Err(error) => {
                 if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+                    mode.set_preview(None);
                     mode.set_status(ClipboardStatus::Message(format!(
                         "Preview unavailable: {error}"
                     )));
@@ -796,11 +825,8 @@ impl crate::Launcher {
         let cached = link_url
             .as_ref()
             .and_then(|value| self.local.link_cache.get(value).cloned());
-        let loading = link_url
-            .as_ref()
-            .is_some_and(|value| self.local.link_loading.contains(value));
-        let link = (row.kind == ClipboardKind::Link)
-            .then(|| cached.clone().unwrap_or_else(LinkPreview::loading));
+        let link =
+            (row.kind == ClipboardKind::Link).then(|| cached.unwrap_or_else(LinkPreview::loading));
         let preview = ClipboardPreview {
             kind: row.kind,
             text,
@@ -810,46 +836,186 @@ impl crate::Launcher {
             url,
             truncated,
             source: row.source.clone(),
-            captured_at: row.captured_at,
+            first_copied_at: row.first_copied_at,
+            last_copied_at: row.last_copied_at,
+            copy_count: row.copy_count,
             pinned: row.pinned,
             link,
-            image,
+            image: ImagePreview::Unavailable,
         };
         if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
             mode.set_preview(Some(preview));
         }
-        if let Some(url) = link_url
-            && cached.is_none()
-            && !loading
-        {
+        if let Some(url) = link_url {
             self.start_link_preview_fetch(url, cx);
         }
     }
 
+    fn clear_image_previews(&mut self, cx: &mut Context<Self>) {
+        self.local.image_preview_generation = self.local.image_preview_generation.wrapping_add(1);
+        for (_, image) in self.local.image_previews.drain(..) {
+            if let Some(image) = image {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    fn load_image_preview(&mut self, row: ClipboardRow, cx: &mut Context<Self>) {
+        let id = row.id;
+        let cached = self
+            .local
+            .image_previews
+            .iter()
+            .position(|(key, _)| *key == id);
+        let image = if let Some(cached) = cached {
+            let entry = self
+                .local
+                .image_previews
+                .remove(cached)
+                .expect("cached position");
+            let preview = entry
+                .1
+                .clone()
+                .map_or(ImagePreview::Unavailable, ImagePreview::Ready);
+            self.local.image_previews.push_back(entry);
+            preview
+        } else {
+            ImagePreview::Pending
+        };
+        if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+            mode.set_preview(Some(ClipboardPreview {
+                kind: row.kind,
+                text: row.preview,
+                characters: 0,
+                words: 0,
+                dimensions: row.dimensions,
+                url: None,
+                truncated: false,
+                source: row.source,
+                first_copied_at: row.first_copied_at,
+                last_copied_at: row.last_copied_at,
+                copy_count: row.copy_count,
+                pinned: row.pinned,
+                link: None,
+                image,
+            }));
+        }
+        self.warm_image_previews(cx);
+    }
+
+    fn warm_image_previews(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.local.clipboard.as_mut() else {
+            return;
+        };
+        let state = service.state();
+        if state.locked || state.private_mode {
+            self.clear_image_previews(cx);
+            return;
+        }
+        if self.local.image_preview_running {
+            return;
+        }
+        let selected = match self.local.mode.as_ref() {
+            Some(FeatureMode::Clipboard(mode)) => mode
+                .selected()
+                .filter(|row| row.kind == ClipboardKind::Image)
+                .map(|row| row.id),
+            _ => None,
+        };
+        let recent = service
+            .items()
+            .iter()
+            .filter(|item| item.format == ansa_clipboard::ClipboardFormat::Image)
+            .take(3)
+            .map(|item| item.id);
+        let Some(id) = selected.into_iter().chain(recent).find(|id| {
+            !self
+                .local
+                .image_previews
+                .iter()
+                .any(|(cached, _)| cached == id)
+        }) else {
+            return;
+        };
+        let Ok(job) = service.store_mut().image_preview_job(id) else {
+            return;
+        };
+        self.local.image_preview_running = true;
+        let generation = self.local.image_preview_generation;
+        let task = cx.background_executor().spawn(async move {
+            let mut rgba = job()?;
+            for pixel in rgba.pixels_mut() {
+                pixel.0.swap(0, 2); // GPUI consumes BGRA frames.
+            }
+            Some(Arc::new(RenderImage::new([image::Frame::new(rgba)])))
+        });
+        cx.spawn(async move |this, cx| {
+            let image = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.local.image_preview_running = false;
+                if generation == this.local.image_preview_generation
+                    && this.local.clipboard.as_ref().is_some_and(|service| {
+                        let state = service.state();
+                        !state.locked
+                            && !state.private_mode
+                            && service.items().iter().any(|item| item.id == id)
+                    })
+                {
+                    if this.local.image_previews.len() == 6
+                        && let Some((_, Some(evicted))) = this.local.image_previews.pop_front()
+                    {
+                        cx.drop_image(evicted, None);
+                    }
+                    this.local.image_previews.push_back((id, image));
+                }
+                if matches!(this.local.mode.as_ref(), Some(FeatureMode::Clipboard(mode))
+                    if mode.selected().is_some_and(|row| row.id == id))
+                {
+                    this.load_clipboard_preview(cx);
+                    cx.notify();
+                }
+                this.warm_image_previews(cx);
+            });
+        })
+        .detach();
+    }
+
     fn cache_link_preview(&mut self, url: String, preview: LinkPreview) {
         // Bound session memory; previews are convenience data, not history.
-        if self.local.link_cache.len() >= 32 {
-            self.local.link_cache.clear();
+        if self.local.link_cache.len() >= 32 && !self.local.link_cache.contains_key(&url) {
+            let eviction = self
+                .local
+                .link_cache
+                .keys()
+                .find(|key| !self.local.link_loading.contains(*key))
+                .cloned();
+            if let Some(eviction) = eviction {
+                self.local.link_cache.remove(&eviction);
+            }
         }
         self.local.link_cache.insert(url, preview);
     }
 
     fn start_link_preview_fetch(&mut self, url: String, cx: &mut Context<Self>) {
         if self.local.link_loading.contains(&url)
-            || self.local.link_cache.contains_key(&url)
+            || self.local.link_cache.get(&url).is_some_and(|preview| {
+                preview
+                    .retry_after
+                    .is_none_or(|retry| retry > Instant::now())
+            })
             || self.local.link_loading.len() >= 8
         {
             return;
         }
         self.local.link_loading.insert(url.clone());
-        let (sender, receiver) = async_channel::bounded(2);
+        let (sender, receiver) = async_channel::bounded(3);
         let worker_url = url.clone();
         std::thread::spawn(move || {
             let mut send = |stage| {
-                let _ = sender.try_send(Ok(stage));
+                let _ = sender.send_blocking(Ok(stage));
             };
             if let Err(error) = crate::link_preview::fetch(&worker_url, &mut send) {
-                let _ = sender.try_send(Err(error));
+                let _ = sender.send_blocking(Err(error));
             }
         });
         cx.spawn(async move |this, cx| {
@@ -864,29 +1030,43 @@ impl crate::Launcher {
                         }
                         Ok(crate::link_preview::LinkStage::Images(images)) => {
                             if let Some(preview) = this.local.link_cache.get_mut(&url) {
-                                preview.image = images.image;
-                                preview.favicon = images.favicon;
+                                if images.image.is_some() {
+                                    preview.image = images.image;
+                                }
+                                if images.favicon.is_some() {
+                                    preview.favicon = images.favicon;
+                                }
+                                if images.artwork_failed {
+                                    preview.retry_after =
+                                        Some(Instant::now() + Duration::from_secs(10));
+                                }
                             }
                         }
                         Err(error) => {
                             this.cache_link_preview(url.clone(), LinkPreview::failed(error));
                         }
                     }
-                    let selected_url = match this.local.mode.as_ref() {
-                        Some(FeatureMode::Clipboard(mode)) => {
-                            mode.selected().and_then(|row| row.url.clone())
-                        }
-                        _ => None,
-                    };
-                    if selected_url.as_deref() == Some(url.as_str()) {
-                        this.load_clipboard_preview(cx);
+                    if let Some(FeatureMode::Clipboard(mode)) = this.local.mode.as_mut()
+                        && let Some(preview) = mode.preview_mut()
+                        && preview.url.as_deref() == Some(url.as_str())
+                    {
+                        preview.link = this.local.link_cache.get(&url).cloned();
+                        cx.notify();
                     }
-                    cx.notify();
                 });
             }
             let _ = this.update(cx, |this, cx| {
                 this.local.link_loading.remove(&url);
-                cx.notify();
+                let pending = match this.local.mode.as_ref() {
+                    Some(FeatureMode::Clipboard(mode)) => mode
+                        .preview()
+                        .and_then(|preview| preview.url.clone())
+                        .filter(|pending| pending != &url),
+                    _ => None,
+                };
+                if let Some(pending) = pending {
+                    this.start_link_preview_fetch(pending, cx);
+                }
             });
         })
         .detach();
@@ -972,7 +1152,7 @@ impl crate::Launcher {
             })
             .unwrap_or((false, false));
         vec![
-            (ClipboardMenuAction::Paste, "Paste"),
+            (ClipboardMenuAction::CopyAndClose, "Copy and Close"),
             (ClipboardMenuAction::Copy, "Copy"),
             (
                 ClipboardMenuAction::Pin,
@@ -1033,11 +1213,11 @@ impl crate::Launcher {
         cx: &mut Context<Self>,
     ) {
         match action {
-            ClipboardMenuAction::Paste => {
+            ClipboardMenuAction::CopyAndClose => {
                 self.feature_activate(window, cx);
             }
             ClipboardMenuAction::Copy => {
-                self.feature_copy(cx);
+                self.feature_copy(window, cx);
             }
             ClipboardMenuAction::Pin => {
                 let action = match self.local.mode.as_mut() {
@@ -1106,7 +1286,10 @@ impl crate::Launcher {
                 cx.notify();
             }
             ClipboardMenuAction::Refresh => {
-                self.local.link_cache.clear();
+                self.clear_image_previews(cx);
+                self.local
+                    .link_cache
+                    .retain(|url, _| self.local.link_loading.contains(url));
                 self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
@@ -1129,7 +1312,7 @@ impl crate::Launcher {
     }
 
     /// Copy-only action for the selected feature row.
-    pub(crate) fn feature_copy(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn feature_copy(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(kind) = self.local.mode.as_ref().map(FeatureMode::kind) else {
             return false;
         };
@@ -1140,7 +1323,7 @@ impl crate::Launcher {
                     _ => None,
                 };
                 if let Some(ClipboardAction::Copy { id }) = action {
-                    self.clipboard_action(id, false, cx);
+                    self.clipboard_action(id, window, cx);
                     return true;
                 }
             }
@@ -1190,7 +1373,7 @@ impl crate::Launcher {
                     return;
                 }
                 if let Ok(id) = command.id.local().parse::<u64>() {
-                    self.clipboard_action(id, true, cx);
+                    self.copy_clipboard_and_close(id, window, cx);
                 }
             }
             "snippet" => {
@@ -1235,12 +1418,13 @@ impl crate::Launcher {
     pub(crate) fn copy_feature_command(
         &mut self,
         command: &Command,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         match command.id.namespace() {
             "clipboard" => match command.id.local().parse::<u64>() {
                 Ok(id) => {
-                    self.clipboard_action(id, false, cx);
+                    self.clipboard_action(id, window, cx);
                     true
                 }
                 Err(_) => false,
@@ -1259,7 +1443,7 @@ impl crate::Launcher {
         }
     }
 
-    fn activate_clipboard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.feature_query();
         let command = query.trim().to_ascii_lowercase();
         match command.as_str() {
@@ -1366,8 +1550,8 @@ impl crate::Launcher {
             Some(FeatureMode::Clipboard(mode)) => mode.activate(),
             _ => None,
         };
-        if let Some(ClipboardAction::Insert { id }) = action {
-            self.clipboard_action(id, true, cx);
+        if let Some(ClipboardAction::CopyAndClose { id }) = action {
+            self.copy_clipboard_and_close(id, window, cx);
         }
     }
 
@@ -1385,95 +1569,65 @@ impl crate::Launcher {
         };
     }
 
-    fn clipboard_action(&mut self, id: u64, insert: bool, cx: &mut Context<Self>) {
-        let image_only = self
-            .local
-            .clipboard
-            .as_ref()
-            .and_then(|service| service.items().iter().find(|item| item.id == id))
-            .is_some_and(|item| item.format == ansa_clipboard::ClipboardFormat::Image)
-            || match self.local.mode.as_ref() {
-                Some(FeatureMode::Clipboard(mode)) => mode
-                    .rows()
-                    .iter()
-                    .find(|row| row.id == id)
-                    .is_some_and(|row| row.kind == ClipboardKind::Image),
-                _ => false,
-            };
-        if image_only {
-            let result = self
-                .local
-                .clipboard
-                .as_mut()
-                .ok_or_else(|| "clipboard history is unavailable".to_owned())
-                .and_then(|service| {
-                    let decrypted = service
-                        .store_mut()
-                        .decrypt_item(id)
-                        .map_err(|error| error.to_string())?;
-                    match &decrypted.content {
-                        ClipboardContent::Image { png, .. } => copy_png_image(png),
-                        _ => Err("clipboard item is not an image".to_owned()),
-                    }
-                });
-            self.status = match result {
-                Ok(()) if insert => {
-                    "Image copied — automatic image insertion is not implemented; paste manually"
-                        .to_owned()
-                }
-                Ok(()) => "Image copied — paste manually".to_owned(),
-                Err(error) => format!("Image copy failed: {error}"),
-            };
-            cx.notify();
+    fn copy_clipboard_and_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.clipboard_action(id, window, cx) {
             return;
         }
-        let target = self.local.insertion_target.clone();
+        if self.hotkey_registered() {
+            self.dismiss(true, window, cx);
+        }
+        if self.visible {
+            window.minimize_window();
+        }
+    }
+
+    fn clipboard_action(&mut self, id: u64, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(service) = self.local.clipboard.as_mut() else {
-            return;
+            return false;
         };
-        let policy = if insert && target.is_some() {
-            InsertionPolicy::Automatic
-        } else {
-            InsertionPolicy::CopyOnly
-        };
-        let config = InsertionConfig {
-            automatic_enabled: policy == InsertionPolicy::Automatic,
-            allow_focus_request: target.is_some(),
-            allow_input_injection: target.is_some(),
-        };
-        let outcome = if let Some(target) = &target {
-            let mut host = ansa_platform_api::insertion::system_insertion_host();
-            let mut paste = TransactionPaste::new(host.as_mut(), target);
-            service.copy_or_insert(id, &mut paste, policy, config)
-        } else {
-            // No cross-platform target was captured: use the shell clipboard
-            // only for the copy half, and never claim insertion.
-            match service.store_mut().decrypt_item(id) {
-                Ok(decrypted) => {
-                    if let ClipboardContent::Text(text) = &decrypted.content {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        self.status = self.status_for_outcome(
-                            &InsertionOutcome::Copied { sequence: 0 },
-                            "clipboard",
-                        );
-                    } else {
-                        self.status = "File-list insertion is not implemented".to_owned();
-                    }
-                    Ok(InsertionOutcome::Copied { sequence: 0 })
+        let store = service.store_mut();
+        let copied = store
+            .decrypt_item(id)
+            .map_err(|error| error.to_string())
+            .and_then(|item| {
+                #[cfg(windows)]
+                {
+                    copy_history_content(window, &item.content)
                 }
-                Err(error) => Err(error),
-            }
+                #[cfg(not(windows))]
+                {
+                    let _ = window;
+                    if let ClipboardContent::Text(text) = &item.content {
+                        store.expect_replayed_text(text);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        Ok(())
+                    } else {
+                        Err("copying this format is unsupported on this platform".to_owned())
+                    }
+                }
+            });
+        let mut close = false;
+        self.status = match copied {
+            Ok(()) => match store.record_copy(id, unix_now()) {
+                Ok(_) => {
+                    close = true;
+                    let query = self.feature_query();
+                    self.refresh_clipboard_rows(&query, cx);
+                    self.rebuild_feature_providers();
+                    if let Ok(command_id) = CommandId::from_parts("clipboard", id.to_string()) {
+                        self.engine.record_use(&command_id);
+                    }
+                    "Clipboard item copied — paste manually".to_owned()
+                }
+                Err(error) => format!("Copied, but history could not be updated: {error}"),
+            },
+            Err(error) => format!("Clipboard copy failed: {error}"),
         };
-        match outcome {
-            Ok(outcome) => {
-                self.status = self.status_for_outcome(&outcome, "Clipboard item");
-            }
-            Err(error) => self.status = format!("Clipboard action failed: {error}"),
-        }
-        if let Ok(command_id) = CommandId::from_parts("clipboard", id.to_string()) {
-            self.engine.record_use(&command_id);
+        if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
+            mode.set_status(ClipboardStatus::Message(self.status.clone()));
         }
         cx.notify();
+        close
     }
 
     fn activate_snippets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2045,20 +2199,22 @@ impl crate::Launcher {
     }
 }
 
-fn copy_png_image(png: &[u8]) -> Result<(), String> {
-    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map_err(|error| format!("decode PNG: {error}"))?
-        .to_rgba8();
-    let (width, height) = (image.width() as usize, image.height() as usize);
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|error| format!("open clipboard: {error}"))?;
-    clipboard
-        .set_image(arboard::ImageData {
-            width,
-            height,
-            bytes: std::borrow::Cow::Owned(image.into_raw()),
-        })
-        .map_err(|error| format!("write image: {error}"))
+#[cfg(windows)]
+fn copy_history_content(window: &Window, content: &ClipboardContent) -> Result<(), String> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return Err("launcher window handle is unavailable".to_owned());
+    };
+    match content {
+        ClipboardContent::Text(text) => ansa_clipboard::write_clipboard_text(handle.hwnd, text),
+        ClipboardContent::Image {
+            bytes, encoding, ..
+        } => ansa_clipboard::write_clipboard_image(handle.hwnd, bytes, *encoding),
+        ClipboardContent::FileList(_) => return Err("file-list copy is not implemented".to_owned()),
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn link_preview_from_metadata(metadata: crate::link_preview::LinkMetadata) -> LinkPreview {
@@ -2069,6 +2225,7 @@ fn link_preview_from_metadata(metadata: crate::link_preview::LinkMetadata) -> Li
         image: None,
         favicon: None,
         status: LinkPreviewStatus::Ready,
+        retry_after: None,
     }
 }
 
@@ -2145,7 +2302,7 @@ mod tests {
             preview: "alpha".into(),
             label: "alpha".into(),
             kind: ClipboardKind::Text,
-            source: Some("Code".into()),
+            source: ansa_clipboard::SourceApp::new("Code"),
             format: "text".into(),
             summary: "5 characters".into(),
             characters: Some(5),
@@ -2153,6 +2310,9 @@ mod tests {
             url: None,
             pinned: true,
             captured_at: 1,
+            first_copied_at: 1,
+            last_copied_at: 1,
+            copy_count: 1,
         };
         let mode = FeatureMode::Clipboard(ClipboardMode::open(vec![row]));
         let rows = mode.rows();

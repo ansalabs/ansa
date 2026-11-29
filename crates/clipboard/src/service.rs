@@ -276,38 +276,36 @@ impl ClipboardService {
         let query = normalize(&bounded_query);
         let query_tokens = tokens(&query);
 
-        // Collect ids first so the immutable items borrow ends before each
+        // Collect metadata first so the immutable items borrow ends before each
         // decrypt call needs the store mutably.
-        let ids: Vec<u64> = self
-            .store
-            .items()
-            .iter()
-            .take(inspected)
-            .map(|item| item.id)
-            .collect();
+        let items: Vec<_> = self.store.items().iter().take(inspected).cloned().collect();
         let mut decrypted = 0usize;
         let mut matches = Vec::new();
-        for (index, id) in ids.into_iter().enumerate() {
-            if decrypted >= decrypt_budget {
-                break;
-            }
-            let decrypted_item = match self.store.decrypt_item(id) {
-                Ok(item) => item,
-                Err(ClipboardError::Locked) => return Ok(Vec::new()),
-                // A corrupt or concurrently removed row is skipped; one bad
-                // payload must not make the rest of the history unsearchable.
-                Err(_) => continue,
+        for (index, item) in items.into_iter().enumerate() {
+            let preview = if let crate::ItemSummary::Image { width, height } = item.summary {
+                format!("Image ({width}×{height})")
+            } else {
+                if decrypted >= decrypt_budget {
+                    continue;
+                }
+                match self.store.decrypt_item(item.id) {
+                    Ok(payload) => {
+                        decrypted += 1;
+                        payload.content.preview(SEARCH_PREVIEW_CHARS)
+                    }
+                    Err(ClipboardError::Locked) => return Ok(Vec::new()),
+                    // One bad payload must not make the rest of the history unsearchable.
+                    Err(_) => continue,
+                }
             };
-            decrypted += 1;
-            let preview = decrypted_item.content.preview(SEARCH_PREVIEW_CHARS);
             let score = if query.is_empty() {
                 MAX_SEARCH_INSPECTED.saturating_sub(index) as u32
             } else {
-                score_match(&query, &query_tokens, &preview, &decrypted_item.item)
+                score_match(&query, &query_tokens, &preview, &item)
             };
             if score > 0 {
                 matches.push(ClipboardMatch {
-                    item: decrypted_item.item,
+                    item,
                     preview,
                     score,
                 });
@@ -321,8 +319,7 @@ impl ClipboardService {
             right
                 .score
                 .cmp(&left.score)
-                .then_with(|| right.item.captured_at.cmp(&left.item.captured_at))
-                .then_with(|| right.item.id.cmp(&left.item.id))
+                .then_with(|| right.item.recency().cmp(&left.item.recency()))
         });
         matches.truncate(limit);
         Ok(matches)

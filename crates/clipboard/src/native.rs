@@ -156,8 +156,7 @@ pub(crate) fn read(
 ) -> Result<ClipboardSnapshot, ClipboardError> {
     #[cfg(windows)]
     {
-        let _ = policy;
-        windows::read_clipboard_snapshot()
+        windows::read_clipboard_snapshot(policy)
     }
     #[cfg(target_os = "macos")]
     {
