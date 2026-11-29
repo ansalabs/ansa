@@ -335,13 +335,15 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
             let description = link.and_then(|link| link.description.clone());
             let site_name = link.and_then(|link| link.site_name.clone());
             let banner = link.and_then(|link| link.image.as_ref()).map(|image| {
-                img(std::sync::Arc::new(GpuiImage::from_bytes(
-                    GpuiImageFormat::Png,
-                    image.png.clone(),
-                )))
-                .w_full()
-                .h(px(104.))
-                .object_fit(ObjectFit::Cover)
+                div().w_full().h(px(132.)).overflow_hidden().child(
+                    img(std::sync::Arc::new(GpuiImage::from_bytes(
+                        GpuiImageFormat::Png,
+                        image.png.clone(),
+                    )))
+                    .size_full()
+                    .rounded(px(10.))
+                    .object_fit(ObjectFit::Cover),
+                )
             });
             let has_banner = banner.is_some();
             let badge = link

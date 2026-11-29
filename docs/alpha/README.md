@@ -60,11 +60,11 @@ already-tested crates:
   search and a full snippet/script editor remain scaffolds.
 
 The core launcher and search path are offline. The only network path is the
-clipboard link preview: selecting an HTTP(S) link fetches bounded page metadata,
-favicon and OpenGraph image from that public host. There is no account, no
-telemetry, no installer and no feature-freeze evidence yet. Automatic paste is
-opt-in and Windows-only in practice; macOS and Linux currently use the copy-only
-fallback.
+clipboard link preview: copying a new HTTP(S) link prefetches it, and selecting
+a link fetches bounded page metadata, favicon and OpenGraph image from that
+public host. There is no account, no telemetry, no installer and no
+feature-freeze evidence yet. Automatic paste is opt-in and Windows-only in
+practice; macOS and Linux currently use the copy-only fallback.
 
 ## Build and run from a clean profile
 

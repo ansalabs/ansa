@@ -144,8 +144,10 @@ generic feature list:
   starts a bounded network fetch for `<title>`/OpenGraph title, description,
   site name, OpenGraph image and favicon; the card shows the fetched banner,
   favicon, title, description and URL, with the local domain/URL card as the
-  loading/failure fallback. Fetching happens only when a link row is selected,
-  never for the whole history. Public HTTP(S) hosts and ports only; private,
+  loading/failure fallback. Text metadata is delivered first and images arrive
+  afterwards in parallel, so the card is useful before images finish. A newly
+  copied HTTP(S) link is prefetched once (bounded session cache of 32 URLs) so
+  opening the history is usually instant; the whole history is never fetched. Public HTTP(S) hosts and ports only; private,
   loopback and link-local targets are refused on the initial request and on
   every redirect. Timeout, redirects, HTML size and image size are bounded;
   images are decoded, resized to at most 512 px and re-encoded as PNG before

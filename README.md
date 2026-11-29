@@ -53,9 +53,9 @@ The default workspace builds the renderer-independent core and CLI. Build the na
 - Checked, best-effort Windows focus return on dismissal; no input injection or automatic paste.
 - No query telemetry, cloud calls or extension execution. Clipboard history is
   local, vault-sealed and polled only while Ansa runs; it is not uploaded or
-  synced. Selecting an HTTP(S) clipboard link may fetch that public page's
-  preview metadata, favicon and OpenGraph image; this is the only network path
-  and it is bounded.
+  synced. Copying or selecting an HTTP(S) clipboard link may fetch that public
+  page's preview metadata, favicon and OpenGraph image; this is the only network
+  path and it is bounded.
 
 The desktop now consumes the `DailyDriver` composition root for persisted quicklinks, a basic `Start Setup` onboarding surface and an explicit `emoji <query>` copy mode. Quicklink authoring, full emoji browsing/variant selection and complete onboarding screens remain follow-up work, and the two-week human dogfooding gate is open; see [`docs/alpha/known-limitations.md`](docs/alpha/known-limitations.md).
 

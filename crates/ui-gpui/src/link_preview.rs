@@ -33,20 +33,33 @@ pub struct PreviewImage {
     pub height: u32,
 }
 
-/// Fetched metadata for one link.
+/// Fetched text metadata for one link.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkMetadata {
     pub title: Option<String>,
     pub description: Option<String>,
     pub site_name: Option<String>,
+    pub final_url: String,
+}
+
+/// Images fetched after the text metadata is already visible.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkImages {
     pub image: Option<PreviewImage>,
     pub favicon: Option<PreviewImage>,
-    pub final_url: String,
+}
+
+/// Progressive result: text first, images second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkStage {
+    Metadata(LinkMetadata),
+    Images(LinkImages),
 }
 
 fn client() -> Result<Client, String> {
     Client::builder()
-        .timeout(Duration::from_secs(6))
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(4))
         .redirect(zed_reqwest::redirect::Policy::custom(|attempt| {
             // Revalidate every hop so a public URL cannot redirect into a
             // private/loopback target.
@@ -258,8 +271,8 @@ fn link_icon_href(html: &str) -> Option<String> {
     apple
 }
 
-fn fetch_html(url: &Url) -> Result<String, String> {
-    let response = client()?
+fn fetch_html(client: &Client, url: &Url) -> Result<String, String> {
+    let response = client
         .get(url.as_str())
         .header(
             "Accept",
@@ -284,9 +297,42 @@ fn fetch_html(url: &Url) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-fn fetch_image(url: &Url) -> Option<PreviewImage> {
-    let response = client()
-        .ok()?
+/// Rounds the alpha corners of a decoded image so GPUI's square image paint
+/// cannot cover the card's rounded corners.
+fn round_corners(image: &mut image::RgbaImage) {
+    let (width, height) = image.dimensions();
+    let edge = width.min(height);
+    let radius = (edge / 12).clamp(4, 16);
+    if radius < 2 || width <= radius * 2 || height <= radius * 2 {
+        return;
+    }
+    let radius_f = f32::from(radius as u16);
+    for y in 0..radius {
+        for x in 0..radius {
+            let dx = radius_f - (x as f32 + 0.5);
+            let dy = radius_f - (y as f32 + 0.5);
+            let distance = (dx * dx + dy * dy).sqrt();
+            let coverage = (radius_f - distance + 0.5).clamp(0., 1.);
+            if coverage >= 1. {
+                continue;
+            }
+            let alpha = (coverage * 255.) as u8;
+            let corners = [
+                (x, y),
+                (width - 1 - x, y),
+                (x, height - 1 - y),
+                (width - 1 - x, height - 1 - y),
+            ];
+            for (cx, cy) in corners {
+                let pixel = image.get_pixel_mut(cx, cy);
+                pixel.0[3] = ((u16::from(pixel.0[3]) * u16::from(alpha)) / 255) as u8;
+            }
+        }
+    }
+}
+
+fn fetch_image(client: &Client, url: &Url) -> Option<PreviewImage> {
+    let response = client
         .get(url.as_str())
         .header("Accept", "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon,image/vnd.microsoft.icon,*/*;q=0.5")
         .send()
@@ -309,9 +355,10 @@ fn fetch_image(url: &Url) -> Option<PreviewImage> {
         decoded
     };
     let (width, height) = (decoded.width(), decoded.height());
+    let mut rgba = decoded.to_rgba8();
+    round_corners(&mut rgba);
     let mut png = Vec::new();
-    decoded
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    rgba.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .ok()?;
     Some(PreviewImage { png, width, height })
 }
@@ -322,9 +369,13 @@ fn resolve(base: &Url, value: &str) -> Option<Url> {
 }
 
 /// Fetch bounded metadata and preview images for one public HTTP(S) URL.
-pub fn fetch(raw_url: &str) -> Result<LinkMetadata, String> {
+///
+/// The callback receives text metadata first so the card can render quickly,
+/// then images once the parallel fetches finish.
+pub fn fetch(raw_url: &str, mut on_stage: impl FnMut(LinkStage)) -> Result<(), String> {
     let base = validate_target(raw_url)?;
-    let html = fetch_html(&base)?;
+    let client = client()?;
+    let html = fetch_html(&client, &base)?;
     let title = meta_content(&html, &["og:title", "twitter:title"])
         .and_then(|value| bounded(&value, MAX_TITLE_CHARS))
         .or_else(|| html_title(&html).and_then(|value| bounded(&value, MAX_TITLE_CHARS)));
@@ -340,16 +391,26 @@ pub fn fetch(raw_url: &str) -> Result<LinkMetadata, String> {
     let favicon_url = link_icon_href(&html)
         .and_then(|value| resolve(&base, &value))
         .or_else(|| resolve(&base, "/favicon.ico"));
-    let image = image_url.as_ref().and_then(fetch_image);
-    let favicon = favicon_url.as_ref().and_then(fetch_image);
-    Ok(LinkMetadata {
+    on_stage(LinkStage::Metadata(LinkMetadata {
         title,
         description,
         site_name,
-        image,
-        favicon,
         final_url: base.as_str().chars().take(MAX_URL_CHARS).collect(),
-    })
+    }));
+    let (image, favicon) = std::thread::scope(|scope| {
+        let image_handle = image_url
+            .as_ref()
+            .map(|url| scope.spawn(|| fetch_image(&client, url)));
+        let favicon_handle = favicon_url
+            .as_ref()
+            .map(|url| scope.spawn(|| fetch_image(&client, url)));
+        (
+            image_handle.and_then(|handle| handle.join().ok().flatten()),
+            favicon_handle.and_then(|handle| handle.join().ok().flatten()),
+        )
+    });
+    on_stage(LinkStage::Images(LinkImages { image, favicon }));
+    Ok(())
 }
 
 #[cfg(test)]

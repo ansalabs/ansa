@@ -532,7 +532,7 @@ impl crate::Launcher {
         let Some(service) = self.local.clipboard.as_mut() else {
             return;
         };
-        let mut stored = false;
+        let mut stored = None;
         match service.poll(unix_now()) {
             Ok(ansa_clipboard::CaptureReport::Stored(record)) => {
                 self.local.warning = None;
@@ -544,15 +544,31 @@ impl crate::Launcher {
                         mode.set_rows(clipboard_rows(&matches));
                     }
                 }
-                let _ = record;
-                stored = true;
+                stored = Some(record.item.id);
             }
             Ok(_) => {}
             Err(error) => {
                 self.local.warning = Some(format!("Clipboard capture: {error}"));
             }
         }
-        if stored {
+        let prefetch = stored.and_then(|id| {
+            self.local.clipboard.as_mut().and_then(|service| {
+                let decrypted = service.store_mut().decrypt_item(id).ok()?;
+                let ClipboardContent::Text(text) = &decrypted.content else {
+                    return None;
+                };
+                let first = text.lines().next()?.trim();
+                let lower = first.to_ascii_lowercase();
+                (lower.starts_with("http://") || lower.starts_with("https://"))
+                    .then(|| first.to_owned())
+            })
+        });
+        if let Some(url) = prefetch {
+            // Prefetch the newest copied link so opening the history later is
+            // instant. Only one bounded fetch is started per new link.
+            self.start_link_preview_fetch(url, cx);
+        }
+        if stored.is_some() {
             self.load_clipboard_preview(cx);
             cx.notify();
         }
@@ -795,36 +811,61 @@ impl crate::Launcher {
         }
     }
 
+    fn cache_link_preview(&mut self, url: String, preview: LinkPreview) {
+        // Bound session memory; previews are convenience data, not history.
+        if self.local.link_cache.len() >= 32 {
+            self.local.link_cache.clear();
+        }
+        self.local.link_cache.insert(url, preview);
+    }
+
     fn start_link_preview_fetch(&mut self, url: String, cx: &mut Context<Self>) {
-        if self.local.link_loading.as_deref() == Some(url.as_str()) {
+        if self.local.link_loading.as_deref() == Some(url.as_str())
+            || self.local.link_cache.contains_key(&url)
+        {
             return;
         }
         self.local.link_generation = self.local.link_generation.wrapping_add(1);
         let generation = self.local.link_generation;
         self.local.link_loading = Some(url.clone());
-        let (sender, receiver) = async_channel::bounded(1);
+        let (sender, receiver) = async_channel::bounded(2);
         let worker_url = url.clone();
         std::thread::spawn(move || {
-            let result = crate::link_preview::fetch(&worker_url);
-            let _ = sender.try_send(result);
+            let mut send = |stage| {
+                let _ = sender.try_send(Ok(stage));
+            };
+            if let Err(error) = crate::link_preview::fetch(&worker_url, &mut send) {
+                let _ = sender.try_send(Err(error));
+            }
         });
         cx.spawn(async move |this, cx| {
-            let Ok(result) = receiver.recv().await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.local.link_generation != generation {
-                    return;
-                }
-                this.local.link_loading = None;
-                let preview = match result {
-                    Ok(metadata) => link_preview_from_metadata(metadata),
-                    Err(error) => LinkPreview::failed(error),
-                };
-                this.local.link_cache.insert(url, preview);
-                this.load_clipboard_preview(cx);
-                cx.notify();
-            });
+            while let Ok(result) = receiver.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.local.link_generation != generation {
+                        return;
+                    }
+                    this.local.link_loading = None;
+                    match result {
+                        Ok(crate::link_preview::LinkStage::Metadata(metadata)) => {
+                            this.cache_link_preview(
+                                url.clone(),
+                                link_preview_from_metadata(metadata),
+                            );
+                        }
+                        Ok(crate::link_preview::LinkStage::Images(images)) => {
+                            if let Some(preview) = this.local.link_cache.get_mut(&url) {
+                                preview.image = images.image;
+                                preview.favicon = images.favicon;
+                            }
+                        }
+                        Err(error) => {
+                            this.cache_link_preview(url.clone(), LinkPreview::failed(error));
+                        }
+                    }
+                    this.load_clipboard_preview(cx);
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -1909,8 +1950,8 @@ fn link_preview_from_metadata(metadata: crate::link_preview::LinkMetadata) -> Li
         title: metadata.title,
         description: metadata.description,
         site_name: metadata.site_name,
-        image: metadata.image,
-        favicon: metadata.favicon,
+        image: None,
+        favicon: None,
         status: LinkPreviewStatus::Ready,
     }
 }
