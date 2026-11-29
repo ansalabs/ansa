@@ -380,9 +380,12 @@ fn clipboard_rows(matches: &[ansa_clipboard::ClipboardMatch]) -> Vec<ClipboardRo
                 crate::views::clipboard::ClipboardKind::Image => hit.item.summary.label(),
                 _ => one_line(&hit.preview, 120),
             };
-            let characters = match hit.item.summary {
-                ansa_clipboard::ItemSummary::Text { characters } => Some(characters),
-                _ => None,
+            let (characters, dimensions) = match hit.item.summary {
+                ansa_clipboard::ItemSummary::Text { characters } => (Some(characters), None),
+                ansa_clipboard::ItemSummary::Image { width, height } => {
+                    (None, (width > 0 && height > 0).then_some((width, height)))
+                }
+                _ => (None, None),
             };
             let url = (kind == crate::views::clipboard::ClipboardKind::Link).then(|| {
                 hit.preview
@@ -405,7 +408,7 @@ fn clipboard_rows(matches: &[ansa_clipboard::ClipboardMatch]) -> Vec<ClipboardRo
                 format: hit.item.format.label().to_owned(),
                 summary: hit.item.summary.label(),
                 characters,
-                dimensions: None,
+                dimensions,
                 url,
                 pinned: hit.item.pinned,
                 captured_at: hit.item.captured_at,
@@ -748,6 +751,7 @@ impl crate::Launcher {
         let mut text;
         let mut url = row.url.clone();
         let mut characters = row.characters;
+        let mut image = None;
         match decrypted {
             Ok(decrypted) => match &decrypted.content {
                 ClipboardContent::Text(value) => {
@@ -760,6 +764,15 @@ impl crate::Launcher {
                 ClipboardContent::FileList(paths) => {
                     text = paths.join("\n");
                     characters = characters.or_else(|| Some(text.chars().count()));
+                }
+                ClipboardContent::Image { png, width, height } => {
+                    text = format!("Image ({width}×{height})");
+                    characters = Some(0);
+                    image = Some(crate::link_preview::PreviewImage {
+                        png: png.clone(),
+                        width: *width,
+                        height: *height,
+                    });
                 }
             },
             Err(error) => {
@@ -800,6 +813,7 @@ impl crate::Launcher {
             captured_at: row.captured_at,
             pinned: row.pinned,
             link,
+            image,
         };
         if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
             mode.set_preview(Some(preview));
@@ -1372,6 +1386,26 @@ impl crate::Launcher {
     }
 
     fn clipboard_action(&mut self, id: u64, insert: bool, cx: &mut Context<Self>) {
+        let image_only = self
+            .local
+            .clipboard
+            .as_ref()
+            .and_then(|service| service.items().iter().find(|item| item.id == id))
+            .is_some_and(|item| item.format == ansa_clipboard::ClipboardFormat::Image)
+            || match self.local.mode.as_ref() {
+                Some(FeatureMode::Clipboard(mode)) => mode
+                    .rows()
+                    .iter()
+                    .find(|row| row.id == id)
+                    .is_some_and(|row| row.kind == ClipboardKind::Image),
+                _ => false,
+            };
+        if image_only {
+            self.status =
+                "Image preview only — image copy and insertion are not implemented".to_owned();
+            cx.notify();
+            return;
+        }
         let target = self.local.insertion_target.clone();
         let Some(service) = self.local.clipboard.as_mut() else {
             return;

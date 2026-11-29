@@ -147,6 +147,9 @@ mod imp {
     const CF_HDROP: u32 = 15;
     const CF_DIBV5: u32 = 17;
     const MAX_TEXT_UNITS: usize = MAX_TEXT_BYTES / 2;
+    const MAX_IMAGE_DIB_BYTES: usize = 32 * 1024 * 1024;
+    const MAX_IMAGE_PNG_BYTES: usize = 900 * 1024;
+    const MAX_IMAGE_EDGE: u32 = 1280;
     const MAX_ATTRIBUTION_PATH_UNITS: u32 = 32_768;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const DRAG_QUERY_FILE_COUNT: u32 = u32::MAX;
@@ -237,12 +240,18 @@ mod imp {
                 Some("application/x-windows-file-list"),
                 truncated,
             )
+        } else if let Some((png, width, height)) = read_image()? {
+            (
+                SnapshotContent::ImageData { png, width, height },
+                Some("image/png"),
+                false,
+            )
         } else if let Some((text, truncated)) = read_text()? {
             (SnapshotContent::Text(text), Some("text/plain"), truncated)
         } else if image_is_available() {
             (
                 SnapshotContent::Image {
-                    reason: "image capture is not implemented in this build".to_owned(),
+                    reason: "the image format could not be decoded".to_owned(),
                 },
                 Some("image/bmp"),
                 false,
@@ -434,6 +443,112 @@ mod imp {
         }
     }
 
+    /// Read a CF_DIB/CF_DIBV5 image and convert it to a bounded PNG.
+    fn read_image() -> Result<Option<(Vec<u8>, u32, u32)>, ClipboardError> {
+        // SAFETY: clipboard format ids are plain scalar arguments.
+        let format = if unsafe { IsClipboardFormatAvailable(CF_DIBV5) } != 0 {
+            CF_DIBV5
+        } else if unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0 {
+            CF_DIB
+        } else {
+            return Ok(None);
+        };
+        // SAFETY: the clipboard is open and the format is available.
+        let handle = unsafe { GetClipboardData(format) };
+        if handle.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: the handle is a valid clipboard memory handle.
+        let size = unsafe { GlobalSize(handle) };
+        if !(40..=MAX_IMAGE_DIB_BYTES).contains(&size) {
+            return Ok(None);
+        }
+        // SAFETY: GlobalLock returns a readable pointer for `size` bytes, or null.
+        let pointer = unsafe { GlobalLock(handle) };
+        if pointer.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: the lock covers `size` bytes for the duration of this copy.
+        let mut dib = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) }.to_vec();
+        // SAFETY: paired with the successful GlobalLock above.
+        let _ = unsafe { GlobalUnlock(handle) };
+
+        let converted = dib_to_bmp(&dib).and_then(|bmp| {
+            let image = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp).ok()?;
+            encode_png(image)
+        });
+        crate::content::wipe_bytes(&mut dib);
+        Ok(converted)
+    }
+
+    pub(super) fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+        let header_size = u32::from_le_bytes(dib.get(0..4)?.try_into().ok()?) as usize;
+        if !(40..=dib.len()).contains(&header_size) {
+            return None;
+        }
+        let bit_count = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
+        let compression = u32::from_le_bytes(dib.get(16..20)?.try_into().ok()?);
+        let colors_used = u32::from_le_bytes(dib.get(32..36)?.try_into().ok()?);
+        let palette_bytes = if bit_count <= 8 {
+            let colors = if colors_used == 0 {
+                1usize << bit_count
+            } else {
+                colors_used as usize
+            };
+            colors.checked_mul(4)?
+        } else {
+            0
+        };
+        let masks = if header_size == 40 && compression == 3 {
+            12
+        } else {
+            0
+        };
+        let offset = 14usize
+            .checked_add(header_size)?
+            .checked_add(palette_bytes)?
+            .checked_add(masks)?;
+        if offset > 14 + dib.len() {
+            return None;
+        }
+        let file_size = u32::try_from(14 + dib.len()).ok()?;
+        let offset = u32::try_from(offset).ok()?;
+        let mut bmp = Vec::with_capacity(14 + dib.len());
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&file_size.to_le_bytes());
+        bmp.extend_from_slice(&0u16.to_le_bytes());
+        bmp.extend_from_slice(&0u16.to_le_bytes());
+        bmp.extend_from_slice(&offset.to_le_bytes());
+        bmp.extend_from_slice(dib);
+        Some(bmp)
+    }
+
+    fn encode_png(mut image: image::DynamicImage) -> Option<(Vec<u8>, u32, u32)> {
+        if image.width() > MAX_IMAGE_EDGE || image.height() > MAX_IMAGE_EDGE {
+            image = image.resize(
+                MAX_IMAGE_EDGE,
+                MAX_IMAGE_EDGE,
+                image::imageops::FilterType::Lanczos3,
+            );
+        }
+        loop {
+            let (width, height) = (image.width(), image.height());
+            if width == 0 || height == 0 {
+                return None;
+            }
+            let mut png = Vec::new();
+            image
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .ok()?;
+            if png.len() <= MAX_IMAGE_PNG_BYTES || width <= 64 || height <= 64 {
+                return Some((png, width, height));
+            }
+            let width = (width * 3 / 4).max(64);
+            let height = (height * 3 / 4).max(64);
+            image = image.resize(width, height, image::imageops::FilterType::Lanczos3);
+        }
+    }
+
     fn attribution() -> Option<(SourceApp, SourceConfidence)> {
         // SAFETY: GetClipboardOwner takes no arguments; the clipboard is open.
         let owner = unsafe { GetClipboardOwner() };
@@ -554,5 +669,29 @@ mod tests {
         assert!(!hdrop_budget_allows(1, MAX_HDROP_UNITS));
         assert!(!hdrop_budget_allows(MAX_HDROP_UNITS as usize, 1));
         assert!(hdrop_budget_allows(100, 200));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dib_is_wrapped_as_a_decodable_bmp() {
+        let width = 2i32;
+        let height = 2i32;
+        let row_bytes = (width as usize * 24).div_ceil(32) * 4;
+        let pixels = row_bytes * height as usize;
+        let mut dib = vec![0u8; 40 + pixels];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&width.to_le_bytes());
+        dib[8..12].copy_from_slice(&height.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        let bmp = super::imp::dib_to_bmp(&dib).expect("wrap DIB");
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(
+            u32::from_le_bytes(bmp[10..14].try_into().expect("offset")),
+            54
+        );
+        let decoded = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
+            .expect("decode wrapped DIB");
+        assert_eq!((decoded.width(), decoded.height()), (2, 2));
     }
 }

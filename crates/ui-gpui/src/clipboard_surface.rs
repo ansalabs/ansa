@@ -471,23 +471,48 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 )
                 .into_any_element()
         }
-        ClipboardKind::Image => div()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(tile(Icon::Image, 48., palette))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_text)
-                    .child("Image capture is not implemented in this build."),
-            )
-            .into_any_element(),
+        ClipboardKind::Image => {
+            let image = preview.image.as_ref();
+            let content = image
+                .map(|image| {
+                    img(std::sync::Arc::new(GpuiImage::from_bytes(
+                        GpuiImageFormat::Png,
+                        image.png.clone(),
+                    )))
+                    .max_w(px(440.))
+                    .max_h(px(230.))
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(px(8.))
+                    .into_any_element()
+                })
+                .unwrap_or_else(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .child(tile(Icon::Image, 48., palette))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_text)
+                                .child("Image preview is unavailable."),
+                        )
+                        .into_any_element()
+                });
+            div()
+                .id("clipboard-image-preview")
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_y_scroll()
+                .p_3()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(content)
+                .into_any_element()
+        }
     };
     div()
         .flex_1()

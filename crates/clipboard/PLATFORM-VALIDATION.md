@@ -11,7 +11,9 @@ so locked, paused and private-mode stores do not request native payloads. The
 host must stop polling on OS lock and call `store.lock()`; it must also drop any
 decrypted previews or content it owns. Neither probing capabilities nor
 obtaining a snapshot alone is evidence of a successful capture. This work does
-not wire a desktop polling or lock-event handler.
+not wire a desktop polling or lock-event handler. Windows additionally captures
+CF_DIB/CF_DIBV5 as a bounded PNG with dimensions; the table below covers the
+non-Windows adapters.
 
 | Transport | Text | Files | Image | Attribution |
 | --- | --- | --- | --- | --- |
@@ -513,10 +515,12 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
   exclusion marker. On Linux a fixture producer must advertise both its text
   type and `x-kde-passwordManagerHint` on the same selection. Also exercise
   an unmarked sensitive fixture, e.g. `password=synthetic-do-not-store`.
-- **Image:** use a synthetic image-only offer (no text/file type). Verify the
-  unsupported reason and zero new payloads. **Unavailable:** use a real
-  Wayland desktop where neither protocol is exposed to the client, with
-  XWayland also present, and confirm no silent fallback.
+- **Image:** on Windows copy a synthetic bitmap image (no text/file type) and
+  verify a stored PNG, exact dimensions, `Image (W×H)` preview and a centered
+  uncropped preview. On macOS/X11/Wayland use a synthetic image-only offer and
+  verify the explicit unsupported reason and zero new payloads. **Unavailable:**
+  use a real Wayland desktop where neither protocol is exposed to the client,
+  with XWayland also present, and confirm no silent fallback.
 - **Matrix:** record macOS version, desktop/compositor and versions, offered
   protocol(s) and Keychain/Secret Service status. Run on real X11 and Wayland
   desktops (GNOME/KDE where the relevant protocol is available; also record
@@ -576,6 +580,10 @@ cargo test -p ansa-clipboard --locked --offline --test native_desktop native_des
   with write access to the store directory can alter metadata or alias
   ownership; sealed payloads remain vault-encrypted, but the app cannot prove
   metadata integrity against such an attacker.
-- Image capture, OCR, file promises, legacy X11 encodings, primary selection,
-  remote X11, drag-and-drop and mixed remote file lists are unsupported.
-  The crate also does not wire polling or OS lock events; the host must do so.
+- Windows image capture is bounded and lossy: DIB pixels are decoded, resized
+  to at most 1280 px and re-encoded as PNG until they fit the sealed item
+  budget; original encoding, animation and colour profile are not preserved.
+  OCR, image copy/insertion, file promises, legacy X11 encodings, primary
+  selection, remote X11, drag-and-drop and mixed remote file lists are
+  unsupported. The crate also does not wire polling or OS lock events; the host
+  must do so.

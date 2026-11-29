@@ -199,6 +199,8 @@ pub(crate) struct ClipboardPreview {
     pub(crate) pinned: bool,
     /// Network-backed preview for link rows.
     pub(crate) link: Option<LinkPreview>,
+    /// Captured PNG for image rows.
+    pub(crate) image: Option<crate::link_preview::PreviewImage>,
 }
 
 impl fmt::Debug for ClipboardPreview {
@@ -214,6 +216,7 @@ impl fmt::Debug for ClipboardPreview {
             .field("source", &self.source)
             .field("captured_at", &self.captured_at)
             .field("link", &self.link)
+            .field("has_image", &self.image.is_some())
             .finish()
     }
 }

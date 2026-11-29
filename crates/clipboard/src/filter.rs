@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use crate::content::{ClipboardContent, wipe_string};
+use crate::content::{ClipboardContent, wipe_bytes, wipe_string};
 use crate::model::{CapturePolicy, ClipboardFormat, ItemSummary, SourceApp, SourceConfidence};
 
 /// Producer exclusion markers read alongside a clipboard snapshot.
@@ -85,10 +85,19 @@ pub enum SnapshotContent {
     Text(String),
     /// File paths from a file-list format.
     FileList(Vec<String>),
-    /// An image that this build cannot capture, with a non-sensitive reason.
+    /// An image that this adapter cannot capture, with a non-sensitive reason.
     Image {
         /// Why image capture is unavailable.
         reason: String,
+    },
+    /// A captured PNG image and its pixel dimensions.
+    ImageData {
+        /// Encoded PNG bytes.
+        png: Vec<u8>,
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
     },
 }
 
@@ -107,6 +116,12 @@ impl fmt::Debug for SnapshotContent {
                 .debug_struct("SnapshotContent::Image")
                 .field("reason", reason)
                 .finish(),
+            Self::ImageData { png, width, height } => formatter
+                .debug_struct("SnapshotContent::ImageData")
+                .field("bytes", &png.len())
+                .field("width", width)
+                .field("height", height)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -121,6 +136,7 @@ impl SnapshotContent {
                 total.saturating_add(path.len()).saturating_add(4)
             }),
             Self::Image { .. } => 0,
+            Self::ImageData { png, .. } => png.len(),
         }
     }
 
@@ -129,7 +145,7 @@ impl SnapshotContent {
     pub fn character_count(&self) -> Option<usize> {
         match self {
             Self::Text(value) => Some(value.chars().count()),
-            Self::FileList(_) | Self::Image { .. } => None,
+            Self::FileList(_) | Self::Image { .. } | Self::ImageData { .. } => None,
         }
     }
 
@@ -138,7 +154,7 @@ impl SnapshotContent {
     pub fn file_count(&self) -> Option<usize> {
         match self {
             Self::FileList(paths) => Some(paths.len()),
-            Self::Text(_) | Self::Image { .. } => None,
+            Self::Text(_) | Self::Image { .. } | Self::ImageData { .. } => None,
         }
     }
 
@@ -148,7 +164,7 @@ impl SnapshotContent {
         match self {
             Self::Text(_) => ClipboardFormat::Text,
             Self::FileList(_) => ClipboardFormat::FileList,
-            Self::Image { .. } => ClipboardFormat::Image,
+            Self::Image { .. } | Self::ImageData { .. } => ClipboardFormat::Image,
         }
     }
 
@@ -162,6 +178,9 @@ impl SnapshotContent {
             Self::Text(value) => Some(ClipboardContent::Text(value.clone())),
             Self::FileList(paths) => Some(ClipboardContent::FileList(paths.clone())),
             Self::Image { .. } => None,
+            Self::ImageData { png, width, height } => {
+                Some(ClipboardContent::image(png.clone(), *width, *height))
+            }
         }
     }
 
@@ -173,7 +192,17 @@ impl SnapshotContent {
                 characters: value.chars().count(),
             },
             Self::FileList(paths) => ItemSummary::FileList { files: paths.len() },
-            Self::Image { .. } => ItemSummary::Image,
+            Self::Image { .. } => ItemSummary::Image {
+                width: 0,
+                height: 0,
+            },
+            Self::ImageData { png, width, height } => {
+                debug_assert!(!png.is_empty());
+                ItemSummary::Image {
+                    width: *width,
+                    height: *height,
+                }
+            }
         }
     }
 
@@ -184,6 +213,7 @@ impl SnapshotContent {
             Self::Text(value) => value.is_empty(),
             Self::FileList(paths) => paths.is_empty() || paths.iter().all(String::is_empty),
             Self::Image { .. } => false,
+            Self::ImageData { png, .. } => png.is_empty(),
         }
     }
 }
@@ -198,6 +228,7 @@ impl Drop for SnapshotContent {
                 }
             }
             Self::Image { .. } => {}
+            Self::ImageData { png, .. } => wipe_bytes(png),
         }
     }
 }
@@ -267,6 +298,21 @@ impl ClipboardSnapshot {
             source: None,
             confidence: SourceConfidence::Unknown,
             mime_type: None,
+            offered_types: Vec::new(),
+            truncated: false,
+        }
+    }
+
+    /// Construct a captured PNG image snapshot.
+    #[must_use]
+    pub fn image_data(sequence: u64, png: Vec<u8>, width: u32, height: u32) -> Self {
+        Self {
+            sequence,
+            content: SnapshotContent::ImageData { png, width, height },
+            markers: ExclusionMarkers::default(),
+            source: None,
+            confidence: SourceConfidence::Unknown,
+            mime_type: Some("image/png".to_owned()),
             offered_types: Vec::new(),
             truncated: false,
         }
@@ -501,7 +547,7 @@ pub fn evaluate(
         SnapshotContent::FileList(paths) => paths
             .iter()
             .any(|path| is_sensitive_text(path, policy) || looks_like_credential_path(path)),
-        SnapshotContent::Image { .. } => false,
+        SnapshotContent::Image { .. } | SnapshotContent::ImageData { .. } => false,
     };
     if sensitive {
         return FilterOutcome::Reject(CaptureRejection::SensitiveContent);
@@ -545,7 +591,8 @@ pub(crate) fn offer_rejection(
     if policy.excludes_format(format) {
         return Some(CaptureRejection::FormatExcluded(format));
     }
-    if format == ClipboardFormat::Image {
+    if format == ClipboardFormat::Image && matches!(snapshot.content, SnapshotContent::Image { .. })
+    {
         return Some(CaptureRejection::ImageUnsupported);
     }
     if snapshot

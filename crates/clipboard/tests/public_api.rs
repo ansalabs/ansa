@@ -72,7 +72,7 @@ fn capture_filter_and_round_trip_through_the_public_api() {
     let decrypted = store.decrypt_item(id).expect("decrypt");
     match &decrypted.content {
         ClipboardContent::Text(value) => assert_eq!(value, "public api sentinel"),
-        ClipboardContent::FileList(_) => panic!("wrong content"),
+        ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => panic!("wrong content"),
     }
 
     let excluded = store

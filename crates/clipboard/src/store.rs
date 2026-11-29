@@ -104,6 +104,7 @@ const ENVELOPE_MAGIC: &[u8; 4] = b"ACB1";
 const ENVELOPE_VERSION: u8 = 1;
 const FORMAT_TEXT: u8 = 1;
 const FORMAT_FILE_LIST: u8 = 2;
+const FORMAT_IMAGE: u8 = 3;
 const MAX_ENVELOPE_BYTES: usize = 1000 * 1024;
 const MAX_FILE_ENTRIES: usize = 65_536;
 const MAX_PREVIEW_ENTRIES: usize = 32;
@@ -1887,7 +1888,8 @@ fn envelope_len(item: &ClipboardItem) -> usize {
         ItemSummary::FileList { files } => 6usize
             .saturating_add(4)
             .saturating_add(files.saturating_mul(4)),
-        ItemSummary::Text { .. } | ItemSummary::Image => 6,
+        ItemSummary::Image { .. } => 14,
+        ItemSummary::Text { .. } => 6,
     };
     item.bytes.saturating_add(header)
 }
@@ -1908,6 +1910,12 @@ fn encode_payload(content: &ClipboardContent) -> Vec<u8> {
                 output.extend_from_slice(&(path.len() as u32).to_le_bytes());
                 output.extend_from_slice(path.as_bytes());
             }
+        }
+        ClipboardContent::Image { png, width, height } => {
+            output.push(FORMAT_IMAGE);
+            output.extend_from_slice(&width.to_le_bytes());
+            output.extend_from_slice(&height.to_le_bytes());
+            output.extend_from_slice(png);
         }
     }
     output
@@ -1966,6 +1974,24 @@ fn decode_payload(bytes: &[u8]) -> Result<ClipboardContent, ClipboardError> {
                 });
             }
             Ok(ClipboardContent::FileList(paths))
+        }
+        FORMAT_IMAGE => {
+            let mut offset = 6usize;
+            let width = read_u32(bytes, &mut offset)?;
+            let height = read_u32(bytes, &mut offset)?;
+            if width == 0 || height == 0 {
+                return Err(ClipboardError::MalformedPayload {
+                    reason: "image dimensions are zero",
+                });
+            }
+            let png = bytes
+                .get(offset..)
+                .filter(|value| !value.is_empty())
+                .ok_or(ClipboardError::MalformedPayload {
+                    reason: "image payload is missing",
+                })?
+                .to_vec();
+            Ok(ClipboardContent::Image { png, width, height })
         }
         _ => Err(ClipboardError::MalformedPayload {
             reason: "envelope format tag is unknown",
@@ -2219,7 +2245,9 @@ mod tests {
         let decrypted = store.decrypt_item(record.item.id).expect("decrypt");
         match &decrypted.content {
             ClipboardContent::Text(value) => assert_eq!(value, sentinel),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
     }
 
@@ -2244,8 +2272,59 @@ mod tests {
         let decrypted = store.decrypt_item(record.item.id).expect("decrypt");
         match &decrypted.content {
             ClipboardContent::FileList(actual) => assert_eq!(actual, &paths),
-            ClipboardContent::Text(_) => panic!("wrong content"),
+            ClipboardContent::Text(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
+    }
+
+    #[test]
+    fn png_image_round_trip_preserves_dimensions_and_preview() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut store, backend) = open_store(dir.path(), CapturePolicy::default());
+        let image = image::RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        let report = store
+            .capture(ClipboardSnapshot::image_data(7, png.clone(), 3, 2), 1)
+            .expect("capture image");
+        let CaptureReport::Stored(record) = report else {
+            panic!("expected stored image");
+        };
+        assert_eq!(record.item.format, crate::ClipboardFormat::Image);
+        assert_eq!(
+            record.item.summary,
+            crate::ItemSummary::Image {
+                width: 3,
+                height: 2
+            }
+        );
+        assert_eq!(
+            store.preview(record.item.id, 32).expect("preview"),
+            "Image (3×2)"
+        );
+        let decrypted = store.decrypt_item(record.item.id).expect("decrypt image");
+        match &decrypted.content {
+            ClipboardContent::Image {
+                png: actual,
+                width,
+                height,
+            } => {
+                assert_eq!(actual, &png);
+                assert_eq!((*width, *height), (3, 2));
+            }
+            ClipboardContent::Text(_) | ClipboardContent::FileList(_) => {
+                panic!("wrong content")
+            }
+        }
+        assert!(backend.contains(&store.alias_for(record.item.id)));
+        assert!(
+            !fs::read_to_string(dir.path().join("history.json"))
+                .expect("metadata")
+                .contains("Image (3×2)")
+        );
     }
 
     #[test]
@@ -2499,7 +2578,9 @@ mod tests {
             .expect("pinned payload remains sealed");
         match &pinned.content {
             ClipboardContent::Text(value) => assert_eq!(value, &fill),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
         let newest = store.items()[0].id;
         assert_eq!(
@@ -2972,7 +3053,9 @@ mod tests {
         let decrypted = store.decrypt_item(1).expect("decrypt migrated item");
         match &decrypted.content {
             ClipboardContent::Text(value) => assert_eq!(value, "legacy one"),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
         assert_ne!(
             fs::read(dir.path().join("history.json")).expect("history"),
@@ -3057,12 +3140,16 @@ mod tests {
         let decrypted = store.decrypt_item(1).expect("decrypt readable");
         match &decrypted.content {
             ClipboardContent::Text(value) => assert_eq!(value, "readable legacy"),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
         let decrypted = store.decrypt_item(2).expect("decrypt repaired");
         match &decrypted.content {
             ClipboardContent::Text(value) => assert_eq!(value, "unreadable legacy"),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
     }
 
@@ -3125,7 +3212,9 @@ mod tests {
         let decrypted = store.decrypt_item(1).expect("decrypt migrated secret");
         match &decrypted.content {
             ClipboardContent::Text(value) => assert_eq!(value, "legacy dpapi text"),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
 
         let verifier = Vault::open(&vault_path).expect("second vault handle");
@@ -3159,7 +3248,9 @@ mod tests {
         let decrypted = reopened.decrypt_item(record.item.id).expect("decrypt");
         match &decrypted.content {
             ClipboardContent::Text(value) => assert_eq!(value, "identity"),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
     }
 
@@ -3220,7 +3311,9 @@ mod tests {
         let decrypted = store.decrypt_item(record.item.id).expect("decrypt");
         match &decrypted.content {
             ClipboardContent::Text(value) => assert_eq!(value, sentinel),
-            ClipboardContent::FileList(_) => panic!("wrong content"),
+            ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => {
+                panic!("wrong content")
+            }
         }
 
         let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";

@@ -136,7 +136,7 @@ fn failed_volatile_capture_preserves_the_previous_row_and_payload() {
         .expect("the previous row's payload must survive");
     match &decrypted.content {
         ClipboardContent::Text(value) => assert_eq!(value, kept_text),
-        ClipboardContent::FileList(_) => panic!("wrong content"),
+        ClipboardContent::FileList(_) | ClipboardContent::Image { .. } => panic!("wrong content"),
     }
     assert_eq!(store.cached_preview_count(), 0);
     assert!(!root.exists(), "memory-only capture must not touch disk");

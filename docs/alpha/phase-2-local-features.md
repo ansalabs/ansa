@@ -110,7 +110,7 @@ cargo run -p ansa-desktop -- --interaction-smoke-test       exit 0, 54 stages
 Focused package counts from the final tree:
 
 ```text
-ansa-clipboard       111 passed, 2 ignored (plus public API 5, vault 3, doctest 1)
+ansa-clipboard       113 passed, 2 ignored (plus public API 5, vault 3, doctest 1)
 ansa-snippets         20 passed
 ansa-scripts          17 passed
 ansa-platform-api     66 passed
@@ -157,9 +157,12 @@ generic feature list:
   rendering. DNS rebinding and hostile metadata remain residual risks; treat
   all fetched strings as untrusted display text. Results are cached in memory
   for the session only.
-- Image: the UI models an Image type and shows a centered explicit unsupported
-  state. **Image capture is still not implemented in `ansa-clipboard`**, so no
-  real image row can be produced in this build.
+- Image: Windows now reads CF_DIB/CF_DIBV5, converts the DIB to PNG, bounds the
+  decoded edge to 1280 px, re-encodes until it fits the sealed item budget and
+  stores the exact pixel dimensions. The card shows `Image (W×H)` in the list,
+  a centered fitted preview without cropping, and Dimensions in Information.
+  macOS/Linux image capture is still unsupported, and image copy/insertion is
+  not implemented; Enter reports that truthfully.
 - Footer: `Clipboard History`, `Paste ↵` and `Actions Ctrl+K`.
 - Keyboard: Up/Down update the preview, Enter pastes, Esc closes the overlay or
   leaves the mode; Ctrl+K opens a keyboard action menu (Paste, Copy, Pin,
@@ -167,9 +170,9 @@ generic feature list:
   clickable.
 
 Day grouping and copied times use UTC because the launcher has no local-time
-dependency; a user near midnight may see a UTC-based boundary. Image preview
-still depends on the clipboard backend adding image capture; the UI and filter
-are ready but no image rows can be produced yet.
+dependency; a user near midnight may see a UTC-based boundary. Image capture is
+implemented on Windows only; macOS/Linux still report image capture as
+unsupported, and image insertion is not implemented on any platform.
 
 ## First dogfood follow-up (28 November)
 

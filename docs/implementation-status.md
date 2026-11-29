@@ -25,7 +25,7 @@ Started 2026-11-11. Updated 2026-11-19 with the Phase 1 daily-launcher implement
 | L10 | `ansa-alpha` composition root, CLI surfaces, desktop `DailyDriver` consumption and deterministic 1,000-cycle harness | Two-week human dogfooding, clean-machine install/uninstall, physical keyboard/screen-reader and crash/restart drill remain open |
 | L11 | Desktop consumes `DailyDriver` for catalog/onboarding/quicklinks; `emoji <query>` copy mode; keyboard-only setup; smoke isolation | Bounded first slice: no quicklink authoring, no full emoji variant picker, no full onboarding screens; F08/manual acceptance open |
 | P03 | Windows DPAPI plus macOS Keychain and Linux Secret Service vault backends, XChaCha20-Poly1305 sealed payloads, Argon2id passphrase and memory-only fallbacks, exact-byte header binding, secret aliases, rotation, redacted errors and no silent plaintext downgrade | Windows DPAPI is user-bound; macOS/Linux providers are compile-checked only; no cross-user/machine backup; rotation isn't transactional; generic records/cache encryption integration remains |
-| P04 | Clipboard capture model with Windows, macOS AppKit and Linux X11/Wayland text + file-list readers, privacy markers, sensitive filtering, quotas/pins, sealed history, crash-safe store locks and legacy migration; searchable UI, polling capture and persisted pause/private in Phase 2 | No OS clipboard event listener; image/file-list insertion unsupported; macOS/Linux readers have no native acceptance yet; heuristics are not proof |
+| P04 | Clipboard capture model with Windows, macOS AppKit and Linux X11/Wayland readers, privacy markers, sensitive filtering, quotas/pins, sealed history, crash-safe store locks and legacy migration; searchable UI, polling capture, persisted pause/private and Windows PNG image capture with dimensions in Phase 2 | No OS clipboard event listener; image capture is Windows-only and image/file-list insertion unsupported; macOS/Linux readers have no native acceptance yet; heuristics are not proof |
 | P05 | Target-aware insertion transaction with copy-only default, identity/generation/permission/IME/secure-input checks, clipboard ownership, no restore-over-newer-copy | No Windows automatic insertion host; `Inserted` evidence path is fake-host tested only; real-app insertion matrix absent |
 
 These are implemented slices within the reviewed boundaries, not a claim that Phase 1 or the release gates are closed. L08, L09 and L10 still require host/UI/human evidence.
@@ -160,12 +160,13 @@ shared search path and have explicit keyboard modes (`clipboard`, `snippets`,
 `scripts`, `windows`). Snippets and scripts persist through revisioned generic
 records; clipboard history is vault-sealed and polled while the launcher runs.
 The clipboard surface is a split list/preview view with type filters, day
-groups and an Information panel; links are detected locally, while image
-capture and offline favicon/metadata fetching remain unsupported. All text
-insertion uses the shared copy-first transaction.
+groups and an Information panel; links are detected locally and fetch bounded
+preview metadata, while Windows text and image clipboard entries are stored.
+macOS/Linux image capture and image/file-list insertion remain unsupported. All
+text insertion uses the shared copy-first transaction.
 
 - `cargo test --workspace --locked --offline --no-fail-fast` — every result line
-  passed; focused counts include clipboard 111+2 ignored, snippets 20, scripts
+  passed; focused counts include clipboard 113+2 ignored, snippets 20, scripts
   17, platform-api 66, platform-windows 144+2 ignored, alpha 30+11+6, UI 58.
 - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` —
   exit 0; only the existing `proc-macro-error2` future-incompatibility note.

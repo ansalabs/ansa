@@ -124,6 +124,7 @@ name = "ansa-clipboard"
 version = "0.1.0"
 dependencies = [
  "ansa-vault",
+ "image",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

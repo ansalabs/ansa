@@ -188,8 +188,13 @@ pub enum ItemSummary {
         /// Number of paths.
         files: usize,
     },
-    /// An image placeholder; never persisted by this build.
-    Image,
+    /// A captured image with bounded pixel dimensions.
+    Image {
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+    },
 }
 
 impl ItemSummary {
@@ -199,7 +204,10 @@ impl ItemSummary {
         match self {
             Self::Text { characters } => format!("{characters} characters"),
             Self::FileList { files } => format!("{files} files"),
-            Self::Image => "image (unsupported)".to_owned(),
+            Self::Image { width, height } if width > 0 && height > 0 => {
+                format!("Image ({width}×{height})")
+            }
+            Self::Image { .. } => "Image".to_owned(),
         }
     }
 }
@@ -254,7 +262,7 @@ impl ClipboardItem {
             (self.format, self.summary),
             (ClipboardFormat::Text, ItemSummary::Text { .. })
                 | (ClipboardFormat::FileList, ItemSummary::FileList { .. })
-                | (ClipboardFormat::Image, ItemSummary::Image)
+                | (ClipboardFormat::Image, ItemSummary::Image { .. })
         )
     }
 }
