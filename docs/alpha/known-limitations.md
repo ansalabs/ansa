@@ -71,14 +71,11 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   the outcome is reported as `Unverified` at best. macOS and Linux hosts do not
   implement input insertion and use the copy-only fallback. Emoji mode still
   copies and says "paste manually".
-- **Snippet and script editors are bounded split surfaces.** Type
-  `clipboard`, `snippets`, `scripts` or `windows`. Snippets and scripts now have
-  list/detail panes, search, action menus, create/edit/duplicate forms and a
-  streamed script console. Limits: snippet bodies are edited in a single-line
-  field using `\n` for line breaks (previews render the real newlines); keyword
-  expansion while typing in other apps, tag autocomplete, script environment
-  editing and unbounded console history are not implemented. Agents, MCP and file
-  search remain scaffolds.
+- **Snippet and script editors use local, bounded records.** Snippet content is
+  plain text, and neither record type stores custom icons. Keywords are used for
+  search within Ansa; typing them in other apps does not expand snippets. Tag
+  autocomplete, script environment editing, and unbounded console history are
+  not implemented. Agents, MCP and file search remain scaffolds.
 - **External quicklink imports require Ansa to be closed.** The desktop holds
   the single-instance SQLite lock. Run `ansa quicklink import --data-dir <dir>`
   while Ansa is closed, then start Ansa. Refresh only re-reads same-process
