@@ -104,11 +104,11 @@ fn geometry(id: u64, action: WindowAction) -> Result<WindowOutcome, WindowError>
     Ok(to_outcome(outcome))
 }
 
-fn to_bounds(bounds: native::NativeBounds) -> WindowBounds {
+pub(super) fn to_bounds(bounds: native::NativeBounds) -> WindowBounds {
     WindowBounds::new(bounds.x, bounds.y, bounds.width, bounds.height)
 }
 
-fn to_native_bounds(bounds: WindowBounds) -> native::NativeBounds {
+pub(super) fn to_native_bounds(bounds: WindowBounds) -> native::NativeBounds {
     native::NativeBounds::new(bounds.x, bounds.y, bounds.width, bounds.height)
 }
 
@@ -121,7 +121,7 @@ fn to_state(state: native::NativeWindowState) -> WindowState {
     }
 }
 
-fn to_outcome(outcome: native::NativeWindowOutcome) -> WindowOutcome {
+pub(super) fn to_outcome(outcome: native::NativeWindowOutcome) -> WindowOutcome {
     match outcome {
         native::NativeWindowOutcome::Applied => WindowOutcome::Applied,
         native::NativeWindowOutcome::Unverified { reason } => WindowOutcome::Unverified { reason },
@@ -129,7 +129,7 @@ fn to_outcome(outcome: native::NativeWindowOutcome) -> WindowOutcome {
     }
 }
 
-fn map_error(error: native::NativeWindowError) -> WindowError {
+pub(super) fn map_error(error: native::NativeWindowError) -> WindowError {
     match error {
         native::NativeWindowError::NotFound { id } => WindowError::NotFound { id },
         native::NativeWindowError::Invalid { reason } => WindowError::Invalid { reason },

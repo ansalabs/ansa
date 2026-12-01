@@ -22,6 +22,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+pub mod management;
+
 /// Maximum number of characters kept from a window title.
 pub const MAX_WINDOW_TITLE_CHARS: usize = 512;
 /// Maximum number of characters kept from an application label.

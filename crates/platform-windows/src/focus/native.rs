@@ -167,6 +167,14 @@ pub(crate) fn capture(excluded: Option<isize>) -> Option<FocusTarget> {
     // failed GetAncestor returns null and is handled below.
     let root = unsafe { GetAncestor(foreground, GA_ROOT) };
     let window = if root.is_null() { foreground } else { root };
+    capture_window(window, excluded, false)
+}
+
+pub(crate) fn capture_window(
+    window: *mut c_void,
+    excluded: Option<isize>,
+    allow_minimized: bool,
+) -> Option<FocusTarget> {
     let hwnd = window as isize;
 
     // SAFETY: arbitrary integer handles are validated with IsWindow first.
@@ -198,7 +206,7 @@ pub(crate) fn capture(excluded: Option<isize>) -> Option<FocusTarget> {
         // SAFETY: the window handle is live; these queries have no side effects.
         visible: unsafe { IsWindowVisible(window) } != 0,
         // SAFETY: see above.
-        minimized: unsafe { IsIconic(window) } != 0,
+        minimized: !allow_minimized && unsafe { IsIconic(window) } != 0,
         // SAFETY: both calls are read-only; a top-level window's GA_PARENT is
         // the desktop window. Owned dialogs still pass this check.
         top_level: unsafe { GetAncestor(window, GA_PARENT) == GetDesktopWindow() },
@@ -225,6 +233,14 @@ pub(crate) fn capture(excluded: Option<isize>) -> Option<FocusTarget> {
 
 /// Re-validates a captured target against live Win32 state.
 pub(crate) fn verify(target: &FocusTarget, launcher_hwnd: isize) -> Result<(), TargetIssue> {
+    verify_window(target, launcher_hwnd, false)
+}
+
+pub(crate) fn verify_window(
+    target: &FocusTarget,
+    launcher_hwnd: isize,
+    allow_minimized: bool,
+) -> Result<(), TargetIssue> {
     let data = &target.data;
     let window = data.hwnd as *mut c_void;
 
@@ -248,7 +264,7 @@ pub(crate) fn verify(target: &FocusTarget, launcher_hwnd: isize) -> Result<(), T
         // SAFETY: the window handle is live; these queries have no side effects.
         snapshot.visible = unsafe { IsWindowVisible(window) } != 0;
         // SAFETY: see above.
-        snapshot.minimized = unsafe { IsIconic(window) } != 0;
+        snapshot.minimized = !allow_minimized && unsafe { IsIconic(window) } != 0;
         // SAFETY: read-only top-level check.
         snapshot.top_level = unsafe { GetAncestor(window, GA_PARENT) == GetDesktopWindow() };
     }

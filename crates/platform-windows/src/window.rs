@@ -25,12 +25,15 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::time::Duration;
 
+#[path = "window/management.rs"]
+pub mod management;
+
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -118,7 +121,7 @@ pub struct NativeWindow {
 }
 
 /// One monitor work area in deterministic order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeDisplay {
     /// Zero-based index after sorting by `(x, y, width, height)`.
     pub index: u32,
@@ -126,6 +129,10 @@ pub struct NativeDisplay {
     pub work: NativeBounds,
     /// Whether this is the primary monitor.
     pub primary: bool,
+    /// Win32 display device name.
+    pub device: String,
+    /// Full monitor extent, including the taskbar.
+    pub bounds: NativeBounds,
 }
 
 /// The observed result of a checked action.
@@ -219,6 +226,14 @@ pub fn displays() -> Result<Vec<NativeDisplay>, NativeWindowError> {
             index: index as u32,
             work: monitor.work,
             primary: monitor.primary,
+            device: String::from_utf16_lossy(
+                &monitor.device[..monitor
+                    .device
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(monitor.device.len())],
+            ),
+            bounds: monitor.monitor,
         })
         .collect())
 }
@@ -469,6 +484,7 @@ struct MonitorRecord {
     work: NativeBounds,
     monitor: NativeBounds,
     primary: bool,
+    device: [u16; 32],
 }
 
 fn enumerate_monitors() -> Vec<MonitorRecord> {
@@ -503,12 +519,16 @@ unsafe extern "system" fn enum_monitor(
     if monitors.len() >= 64 {
         return false.into();
     }
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+    let mut extended = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    // SAFETY: `info` is a valid, correctly-sized local MONITORINFO.
-    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+    // SAFETY: MONITORINFOEXW embeds MONITORINFO with the extended size.
+    if unsafe { GetMonitorInfoW(monitor, &mut extended.monitorInfo) }.as_bool() {
+        let info = extended.monitorInfo;
         monitors.push(MonitorRecord {
             handle: monitor,
             work: NativeBounds::new(
@@ -524,6 +544,7 @@ unsafe extern "system" fn enum_monitor(
                 (info.rcMonitor.bottom - info.rcMonitor.top).max(0) as u32,
             ),
             primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+            device: extended.szDevice,
         });
     }
     true.into()
@@ -687,11 +708,27 @@ unsafe fn window_title(hwnd: HWND) -> String {
 }
 
 unsafe fn process_image_stem(pid: u32) -> String {
+    let Some(path) = process_image_path(pid) else {
+        return "unknown".to_owned();
+    };
+    let stem = Path::new(&path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("unknown");
+    let sanitized = sanitize_label(stem, MAX_APP_CHARS);
+    if sanitized.is_empty() {
+        "unknown".to_owned()
+    } else {
+        sanitized
+    }
+}
+
+pub(crate) fn process_image_path(pid: u32) -> Option<String> {
     // SAFETY: OpenProcess takes a scalar pid and requests only limited query
     // access. The handle is closed once below.
     let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
     else {
-        return "unknown".to_owned();
+        return None;
     };
     let mut buffer = vec![0_u16; MAX_PATH_UNITS];
     let mut length = buffer.len() as u32;
@@ -708,23 +745,10 @@ unsafe fn process_image_stem(pid: u32) -> String {
     // SAFETY: the handle was returned by OpenProcess and is closed once here.
     let _ = unsafe { CloseHandle(process) };
     if queried.is_err() {
-        return "unknown".to_owned();
+        return None;
     }
     let length = (length as usize).min(buffer.len());
-    if length == 0 {
-        return "unknown".to_owned();
-    }
-    let path = String::from_utf16_lossy(&buffer[..length]);
-    let stem = Path::new(&path)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("unknown");
-    let sanitized = sanitize_label(stem, MAX_APP_CHARS);
-    if sanitized.is_empty() {
-        "unknown".to_owned()
-    } else {
-        sanitized
-    }
+    (length > 0).then(|| String::from_utf16_lossy(&buffer[..length]))
 }
 
 /// Collapses whitespace, removes control characters and bounds the length.
@@ -774,12 +798,14 @@ mod tests {
                 work: NativeBounds::new(0, 0, 1920, 1040),
                 monitor: NativeBounds::new(0, 0, 1920, 1080),
                 primary: true,
+                device: [0; 32],
             },
             MonitorRecord {
                 handle: HMONITOR(1 as *mut c_void),
                 work: NativeBounds::new(-1920, 0, 1920, 1040),
                 monitor: NativeBounds::new(-1920, 0, 1920, 1080),
                 primary: false,
+                device: [0; 32],
             },
         ];
         assert_eq!(

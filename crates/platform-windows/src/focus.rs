@@ -27,7 +27,7 @@
 //! proof that a particular window object still exists.
 
 #[cfg(windows)]
-mod native;
+pub(crate) mod native;
 
 /// An opaque, thread-safe record of the foreground window captured before the
 /// launcher was shown.
