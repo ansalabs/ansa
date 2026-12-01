@@ -1349,7 +1349,9 @@ mod tests {
         let run = runner.start(&value).expect("start");
         let direct_pid = runner.pid(run).expect("direct pid");
 
-        let grandchild_pid = wait_for_output_pid(&mut runner, Duration::from_secs(20));
+        // Cold PowerShell startup plus EDR scanning can take well over 20 s on a
+        // shared CI runner, so keep the bound generous but finite.
+        let grandchild_pid = wait_for_output_pid(&mut runner, Duration::from_secs(60));
         assert_ne!(direct_pid, grandchild_pid);
         assert!(process_is_alive(direct_pid), "direct child should be alive");
         assert!(
