@@ -265,6 +265,7 @@ impl std::fmt::Debug for ProcessHandle {
 pub struct WindowsInsertionHost {
     current_process_id: u32,
     last_write_sequence: Option<u64>,
+    clipboard_window: Option<isize>,
 }
 
 impl Default for WindowsInsertionHost {
@@ -281,7 +282,15 @@ impl WindowsInsertionHost {
             // SAFETY: GetCurrentProcessId has no preconditions.
             current_process_id: unsafe { GetCurrentProcessId() },
             last_write_sequence: None,
+            clipboard_window: None,
         }
+    }
+
+    /// Use a launcher-owned HWND when opening the clipboard for a write.
+    #[must_use]
+    pub fn with_clipboard_window(mut self, hwnd: isize) -> Self {
+        self.clipboard_window = Some(hwnd);
+        self
     }
 }
 
@@ -315,11 +324,11 @@ pub fn insertion_target_from_focus(target: &FocusTarget, generation: u64) -> Ins
 struct ClipboardGuard;
 
 impl ClipboardGuard {
-    fn open() -> Result<Self, HostFailure> {
+    fn open(owner: *mut c_void) -> Result<Self, HostFailure> {
         for attempt in 0..MAX_OPEN_ATTEMPTS {
-            // SAFETY: a null owner asks for a shared open. No pointer is
-            // dereferenced.
-            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            // SAFETY: this is a borrowed HWND, or null for the callerless
+            // fallback. The system validates the handle.
+            if unsafe { OpenClipboard(owner) } != 0 {
                 return Ok(Self);
             }
             if attempt + 1 < MAX_OPEN_ATTEMPTS {
@@ -348,7 +357,26 @@ impl InsertionHost for WindowsInsertionHost {
             return Err(HostFailure::Unsupported);
         };
         let mut units = encode_text(text)?;
-        let guard = ClipboardGuard::open()?;
+        let owner = if let Some(hwnd) = self.clipboard_window {
+            let window = window_handle(hwnd);
+            let mut process_id = 0;
+            // SAFETY: User32 validates the HWND; process_id is a writable local.
+            unsafe { GetWindowThreadProcessId(window, &mut process_id) };
+            if process_id != self.current_process_id {
+                wipe_units(&mut units);
+                return Err(HostFailure::ClipboardWrite);
+            }
+            window
+        } else {
+            std::ptr::null_mut()
+        };
+        let guard = match ClipboardGuard::open(owner) {
+            Ok(guard) => guard,
+            Err(error) => {
+                wipe_units(&mut units);
+                return Err(error);
+            }
+        };
         let written = write_units(&units);
         // Read the sequence while the clipboard is still open: no other process
         // can take ownership until CloseClipboard, so this value is ours. Reading
@@ -843,6 +871,16 @@ mod tests {
             host.observe_insertion(&target(1), &ClipboardContent::text("probe")),
             InsertionEvidence::Unavailable
         );
+    }
+
+    #[test]
+    fn an_invalid_clipboard_window_is_rejected_before_the_write() {
+        let mut host = WindowsInsertionHost::new().with_clipboard_window(0);
+        assert!(matches!(
+            host.write_clipboard(&ClipboardContent::text("Ansa probe")),
+            Err(HostFailure::ClipboardWrite)
+        ));
+        assert_eq!(host.last_write_sequence, None);
     }
 
     #[test]
