@@ -584,6 +584,7 @@ pub(crate) struct LocalFeatures {
     #[cfg(windows)]
     pub(crate) window_config: crate::window_editor::WindowConfig,
     pub(crate) insertion_target: Option<InsertionTarget>,
+    #[cfg(windows)]
     pub(crate) invocation: u64,
     pub(crate) warning: Option<String>,
     pub(crate) script_poll: u64,
@@ -625,6 +626,7 @@ impl Default for LocalFeatures {
             #[cfg(windows)]
             window_config: Default::default(),
             insertion_target: None,
+            #[cfg(windows)]
             invocation: 0,
             warning: None,
             script_poll: 0,
@@ -3321,11 +3323,18 @@ impl crate::Launcher {
         if !self.clipboard_action(id, window, cx) {
             return;
         }
-        if self.hotkey_registered() {
-            self.dismiss(true, window, cx);
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            if self.hotkey_registered() {
+                self.dismiss(true, window, cx);
+            }
+            if self.visible {
+                window.minimize_window();
+            }
         }
-        if self.visible {
-            window.minimize_window();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (window, cx);
         }
     }
 

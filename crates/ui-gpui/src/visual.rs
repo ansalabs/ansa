@@ -178,6 +178,7 @@ icons! {
     CheckList => "check-list",
 }
 
+#[cfg(windows)]
 pub(crate) fn window_layout_tile(
     region: ansa_platform_api::window::management::Region,
     size: f32,
