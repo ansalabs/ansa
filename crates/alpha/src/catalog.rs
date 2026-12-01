@@ -66,7 +66,7 @@ impl CatalogSearchProvider {
     /// Ranks and converts to the provider result type.
     ///
     /// The conversion is explicit so the score contract stays visible: the
-    /// registry merges provider order, and `score` is only meaningful within
+    /// registry merges shared match tiers/quality; `score` remains local to
     /// this provider.
     pub fn rank(
         &self,
@@ -82,6 +82,7 @@ impl CatalogSearchProvider {
                     result.command.clone(),
                     provider_score(result.tier, result.quality),
                 )
+                .with_relevance(result.tier, result.quality)
             })
             .collect()
     }

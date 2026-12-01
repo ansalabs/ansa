@@ -7,6 +7,7 @@ use ansa_domain::{Command, CommandId, CommandKind};
 use ansa_platform_api::window::{WindowInfo, WindowState};
 
 use crate::feature_provider::FeatureCommandProvider;
+use crate::window_settings::WindowSettings;
 
 /// Stable provider name.
 pub const WINDOW_PROVIDER_NAME: &str = "windows";
@@ -14,6 +15,7 @@ pub const WINDOW_PROVIDER_NAME: &str = "windows";
 pub const WINDOW_PROVIDER_PRIORITY: i32 = -10;
 /// Command that opens the window manager.
 pub const WINDOW_MANAGE_COMMAND_ID: &str = "window:manage";
+pub const WINDOW_CATALOG_COMMAND_ID: &str = "window:catalog";
 /// Maximum title/application characters used in commands.
 const MAX_LABEL_CHARS: usize = 96;
 
@@ -39,17 +41,18 @@ pub fn window_commands(windows: &[WindowInfo]) -> Vec<Command> {
     let count = windows.len();
     let manage = Command::new(
         CommandId::parse(WINDOW_MANAGE_COMMAND_ID).expect("static window command id"),
-        "Window Actions",
+        "Switch Windows",
         CommandKind::Feature {
             namespace: "window".into(),
         },
     )
+    .with_search_role(ansa_domain::SearchRole::WindowManagement)
     .with_subtitle(if count == 0 {
-        "Focus, snap or move an open window".to_owned()
+        "Find and focus an open application window".to_owned()
     } else {
         format!("{count} open window{}", if count == 1 { "" } else { "s" })
     })
-    .with_keywords(["window", "windows", "focus", "snap", "move"]);
+    .with_keywords(["window", "windows", "focus", "switch windows"]);
 
     let mut commands = vec![manage];
     for window in windows {
@@ -68,6 +71,7 @@ pub fn window_commands(windows: &[WindowInfo]) -> Vec<Command> {
                     namespace: "window".into(),
                 },
             )
+            .with_search_role(ansa_domain::SearchRole::OpenWindow)
             .with_subtitle(format!(
                 "{}{} · {}{}",
                 bounded(&window.app, 48),
@@ -81,13 +85,147 @@ pub fn window_commands(windows: &[WindowInfo]) -> Vec<Command> {
     commands
 }
 
+/// Root commands for the checked Windows window-management service.
+pub fn management_commands() -> Vec<Command> {
+    use ansa_platform_api::window::management::COMMANDS;
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let kind = || CommandKind::Feature {
+        namespace: "window".into(),
+    };
+    let catalog = Command::new(
+        CommandId::parse(WINDOW_CATALOG_COMMAND_ID).expect("static window catalog id"),
+        "Window Management",
+        kind(),
+    )
+    .with_search_role(ansa_domain::SearchRole::WindowManagement)
+    .with_subtitle("Browse positioning, window state, and display commands")
+    .with_keywords(["window layout", "window commands"]);
+    std::iter::once(catalog)
+        .chain(COMMANDS.iter().map(|definition| {
+            Command::new(
+                CommandId::from_parts("window", definition.id).expect("static window command id"),
+                definition.title,
+                kind(),
+            )
+            .with_search_role(ansa_domain::SearchRole::WindowManagement)
+            .with_subtitle(definition.family)
+            .with_keywords([definition.alias, definition.family])
+        }))
+        .collect()
+}
+
 /// Builds the registered provider for a window snapshot.
 pub fn window_provider(windows: &[WindowInfo]) -> FeatureCommandProvider {
-    FeatureCommandProvider::new(
-        WINDOW_PROVIDER_NAME,
-        WINDOW_PROVIDER_PRIORITY,
-        window_commands(windows),
-    )
+    configured_window_provider(windows, &WindowSettings::default())
+}
+
+pub fn configured_window_provider(
+    windows: &[WindowInfo],
+    settings: &WindowSettings,
+) -> FeatureCommandProvider {
+    let mut commands = window_commands(windows);
+    if cfg!(windows) {
+        let kind = || CommandKind::Feature {
+            namespace: "window".into(),
+        };
+        let make = |id, name: &str, subtitle: &str| {
+            CommandId::from_parts("window", id).ok().map(|id| {
+                Command::new(id, name, kind())
+                    .with_search_role(ansa_domain::SearchRole::WindowManagement)
+                    .with_subtitle(subtitle)
+            })
+        };
+        commands.extend(management_commands());
+        commands.extend(
+            [
+                (
+                    "settings",
+                    "Window Management Settings",
+                    "Gaps, cycling, aliases and shortcuts",
+                ),
+                (
+                    "new-preset",
+                    "Create Window Management Command",
+                    "Save a reusable window position",
+                ),
+                (
+                    "presets",
+                    "Manage Window Management Commands",
+                    "Configure built-in and custom commands",
+                ),
+                (
+                    "capture-layout",
+                    "Save Current Window Layout",
+                    "Capture open windows and their work areas",
+                ),
+                (
+                    "new-layout",
+                    "Create Window Layout",
+                    "Choose windows to arrange together",
+                ),
+                (
+                    "move-exact",
+                    "Move Window",
+                    "Set its position on the current work area",
+                ),
+                (
+                    "resize-exact",
+                    "Resize Window",
+                    "Set its width and height in pixels",
+                ),
+                (
+                    "choose-display",
+                    "Move to Display",
+                    "Choose a destination monitor",
+                ),
+                (
+                    "window-grid",
+                    "Toggle Window Grid",
+                    "Choose a rectangular region with the keyboard or mouse",
+                ),
+                (
+                    "layouts",
+                    "Manage Window Layouts",
+                    "Apply or edit a saved arrangement",
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(id, title, description)| make(id, title, description)),
+        );
+        commands.extend(settings.presets.iter().filter_map(|(id, preset)| {
+            settings.operation(id)?;
+            make(id.as_str(), &preset.name, "Custom window command")
+        }));
+        commands.extend(
+            settings
+                .layouts
+                .iter()
+                .filter_map(|(id, layout)| make(id.as_str(), &layout.name, "Saved window layout")),
+        );
+        commands.retain(|command| {
+            !settings
+                .commands
+                .get(command.id.local())
+                .is_some_and(|entry| entry.disabled)
+        });
+        for command in &mut commands {
+            if let Some(entry) = settings.commands.get(command.id.local()) {
+                if !entry.alias.is_empty() {
+                    command.alias = Some(entry.alias.clone());
+                }
+                if !entry.hotkey.is_empty() {
+                    command.subtitle = Some(format!(
+                        "{} · {}",
+                        command.subtitle.as_deref().unwrap_or("Window"),
+                        entry.hotkey
+                    ));
+                }
+            }
+        }
+    }
+    FeatureCommandProvider::new(WINDOW_PROVIDER_NAME, WINDOW_PROVIDER_PRIORITY, commands)
 }
 
 #[cfg(test)]

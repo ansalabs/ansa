@@ -260,6 +260,33 @@ impl CommandKind {
     }
 }
 
+/// Semantic role supplied by a first-party provider independently of dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchRole {
+    #[default]
+    Default,
+    Setup,
+    ClipboardHistory,
+    ClipboardText,
+    ClipboardImage,
+    ClipboardFiles,
+    Snippets,
+    Snippet,
+    Scripts,
+    Script,
+    WindowManagement,
+    OpenWindow,
+}
+
+impl SearchRole {
+    pub fn is_clipboard_entry(self) -> bool {
+        matches!(
+            self,
+            Self::ClipboardText | Self::ClipboardImage | Self::ClipboardFiles
+        )
+    }
+}
+
 /// A searchable command descriptor.
 ///
 /// This is data, not an executable callback. The host resolves the identity
@@ -272,6 +299,7 @@ pub struct Command {
     pub keywords: Vec<String>,
     pub alias: Option<String>,
     pub kind: CommandKind,
+    pub search_role: SearchRole,
 }
 
 impl Command {
@@ -284,7 +312,14 @@ impl Command {
             keywords: Vec::new(),
             alias: None,
             kind,
+            search_role: SearchRole::Default,
         }
+    }
+
+    /// Attach typed presentation metadata without changing command execution.
+    pub fn with_search_role(mut self, role: SearchRole) -> Self {
+        self.search_role = role;
+        self
     }
 
     /// Sets or clears the secondary display line.

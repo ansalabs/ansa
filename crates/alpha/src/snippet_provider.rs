@@ -46,6 +46,7 @@ pub fn snippet_commands(library: &SnippetLibrary) -> Vec<Command> {
             namespace: "snippet".into(),
         },
     )
+    .with_search_role(ansa_domain::SearchRole::Snippets)
     .with_subtitle(if count == 0 {
         "Create a reusable text snippet".to_owned()
     } else {
@@ -66,6 +67,7 @@ pub fn snippet_commands(library: &SnippetLibrary) -> Vec<Command> {
                 namespace: "snippet".into(),
             },
         )
+        .with_search_role(ansa_domain::SearchRole::Snippet)
         .with_subtitle(subtitle)
         .with_keywords(
             snippet

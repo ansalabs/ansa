@@ -101,6 +101,7 @@ dependencies = [
  "ansa-storage",
  "ansa-tools",
  "ansa-vault",
+ "serde",
  "serde_json",
  "tempfile",
 ]

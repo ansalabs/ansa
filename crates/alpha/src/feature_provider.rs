@@ -70,6 +70,7 @@ impl SearchProvider for FeatureCommandProvider {
                 // the contract's provider-local "higher is better" shape.
                 let score = (total.saturating_sub(index)).min(u32::MAX as usize) as u32;
                 SearchResult::new(result.command.clone(), score)
+                    .with_relevance(result.tier, result.quality)
             })
             .collect()
     }
@@ -129,5 +130,83 @@ mod tests {
             signals: &signals,
         });
         assert_eq!(results.len(), 3);
+    }
+
+    #[test]
+    fn balances_catalog_and_feature_relevance_before_applying_the_shared_limit() {
+        use ansa_domain::{BuiltinCommand, SearchRole};
+        let mut registry = FeatureRegistry::new();
+        registry.register_provider(FeatureCommandProvider::new(
+            "clipboard",
+            -40,
+            vec![
+                command("clipboard:1", "Snippet documentation draft")
+                    .with_search_role(SearchRole::ClipboardText),
+                command("clipboard:2", "Scrit search notes")
+                    .with_search_role(SearchRole::ClipboardText),
+            ],
+        ));
+        let mut snippets = crate::snippet_commands(&ansa_snippets::SnippetLibrary::new());
+        snippets.push(command("snippet:reply", "Customer reply").with_alias("reply"));
+        registry.register_provider(FeatureCommandProvider::new("snippets", -30, snippets));
+        let mut scripts = crate::script_commands(&ansa_scripts::ScriptLibrary::new());
+        scripts.push(command("script:notes", "Refresh notes").with_alias("notes"));
+        registry.register_provider(FeatureCommandProvider::new("scripts", -20, scripts));
+        registry.register_provider(crate::window_provider(&[]));
+        registry.register_provider(FeatureCommandProvider::new(
+            "clipboard-manager",
+            -10,
+            crate::clipboard_commands(&[]),
+        ));
+        registry.register_provider(crate::CatalogSearchProvider::new(vec![
+            BuiltinCommand::Settings.command(),
+            Command::new(
+                CommandId::parse("app:notepad").unwrap(),
+                "Notepad",
+                CommandKind::Application {
+                    path: "notepad.exe".into(),
+                },
+            ),
+        ]));
+        for (query, expected) in [
+            ("snipp", "snippet:manage"),
+            ("snippet", "snippet:manage"),
+            ("scrit", "script:manage"),
+            ("script", "script:manage"),
+            ("clipboard", "clipboard:manage"),
+            (
+                "window",
+                if cfg!(windows) {
+                    "window:catalog"
+                } else {
+                    "window:manage"
+                },
+            ),
+            ("settings", "builtin:settings"),
+            ("notepad", "app:notepad"),
+            ("reply", "snippet:reply"),
+            ("notes", "script:notes"),
+            ("scrit search notes", "clipboard:2"),
+        ] {
+            assert_eq!(
+                registry.search(query, 1)[0].command.id.as_str(),
+                expected,
+                "{query}"
+            );
+        }
+        #[cfg(windows)]
+        for (query, expected) in [
+            ("Left Half", "window:left-half"),
+            ("Right Half", "window:right-half"),
+            ("top left quarter", "window:top-left-quarter"),
+            ("next display", "window:next-display"),
+            ("switch windows", "window:manage"),
+        ] {
+            assert_eq!(
+                registry.search(query, 1)[0].command.id.as_str(),
+                expected,
+                "{query}"
+            );
+        }
     }
 }

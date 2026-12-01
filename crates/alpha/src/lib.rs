@@ -40,6 +40,7 @@ mod scripts;
 mod snippet_provider;
 mod snippets;
 mod window_provider;
+pub mod window_settings;
 
 pub use catalog::{
     CATALOG_PROVIDER_NAME, CATALOG_PROVIDER_PRIORITY, CatalogComposition, CatalogSearchProvider,
@@ -79,7 +80,8 @@ pub use snippet_provider::{
 };
 pub use snippets::SnippetService;
 pub use window_provider::{
-    WINDOW_MANAGE_COMMAND_ID, WINDOW_PROVIDER_NAME, WINDOW_PROVIDER_PRIORITY, window_commands,
+    WINDOW_CATALOG_COMMAND_ID, WINDOW_MANAGE_COMMAND_ID, WINDOW_PROVIDER_NAME,
+    WINDOW_PROVIDER_PRIORITY, configured_window_provider, management_commands, window_commands,
     window_provider,
 };
 

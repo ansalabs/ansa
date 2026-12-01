@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ansa_domain::Command;
-use ansa_search::SearchSignals;
+use ansa_search::{MatchQuality, MatchTier, SearchSignals};
 use ansa_tools::Tool;
 
 /// An error raised by a feature provider or command handler.
@@ -84,12 +84,22 @@ pub struct SearchResult {
     pub command: Command,
     /// Provider-local relevance score. Higher is better within one provider.
     pub score: u32,
+    relevance: Option<(MatchTier, MatchQuality)>,
 }
 
 impl SearchResult {
     /// Creates a result with an explicit provider-local score.
     pub fn new(command: Command, score: u32) -> Self {
-        Self { command, score }
+        Self {
+            command,
+            score,
+            relevance: None,
+        }
+    }
+
+    pub(crate) fn with_relevance(mut self, tier: MatchTier, quality: MatchQuality) -> Self {
+        self.relevance = Some((tier, quality));
+        self
     }
 }
 
@@ -260,11 +270,10 @@ impl FeatureRegistry {
     }
 
     /// Runs every ready provider and returns a bounded, de-duplicated result
-    /// set in provider-priority order.
+    /// set ordered by shared text relevance for indexed providers.
     ///
-    /// `signals` is a read-only snapshot owned by the caller. Providers keep
-    /// their own ordering; the registry only removes duplicate command
-    /// identities and applies `limit`.
+    /// Provider priority resolves duplicate identities and exact relevance ties.
+    /// Providers without shared relevance retain their order after ranked hits.
     pub fn search_with(
         &self,
         text: &str,
@@ -290,6 +299,7 @@ impl FeatureRegistry {
             limit,
             signals,
         };
+        let browse = text.trim().is_empty();
         let mut seen = BTreeSet::new();
         let mut merged = Vec::new();
         for provider in ordered {
@@ -301,10 +311,44 @@ impl FeatureRegistry {
                     continue;
                 }
                 merged.push(result);
-                if merged.len() == limit {
+                if browse && merged.len() == limit {
                     return merged;
                 }
             }
+        }
+        if !browse {
+            use std::cmp::Reverse;
+            merged.sort_by_cached_key(|hit| {
+                let Some((mut tier, mut quality)) = hit.relevance else {
+                    return (
+                        true,
+                        MatchTier::Fallback,
+                        MatchQuality::default(),
+                        Reverse(false),
+                        Reverse(0),
+                        Reverse(0),
+                    );
+                };
+                // Clipboard excerpts can include arbitrary prose. An exact
+                // excerpt is useful, but a partial excerpt should not hide a
+                // named result (including a typo match on a command title).
+                if hit.command.search_role.is_clipboard_entry() {
+                    quality.field = quality.field.saturating_add(1);
+                    if tier >= MatchTier::TitlePrefix {
+                        tier = MatchTier::Fuzzy;
+                    }
+                }
+                let id = &hit.command.id;
+                (
+                    false,
+                    tier,
+                    quality,
+                    Reverse(signals.is_favorite(id)),
+                    Reverse(signals.recency(id)),
+                    Reverse(signals.usage(id)),
+                )
+            });
+            merged.truncate(limit);
         }
         merged
     }

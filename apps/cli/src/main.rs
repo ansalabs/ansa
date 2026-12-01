@@ -131,15 +131,15 @@ fn run_catalog(command: &str, args: &[String]) -> Result<bool, String> {
             let commands = apps
                 .into_iter()
                 .map(|app| {
-                    Ok(Command {
-                        id: CommandId::new(&app.id)
+                    Ok(Command::new(
+                        CommandId::new(&app.id)
                             .map_err(|error| format!("Invalid app identity: {error:?}"))?,
-                        title: app.title,
-                        subtitle: Some(app.path.clone()),
-                        keywords: vec![],
-                        alias: None,
-                        kind: CommandKind::Application { path: app.path },
-                    })
+                        app.title,
+                        CommandKind::Application {
+                            path: app.path.clone(),
+                        },
+                    )
+                    .with_subtitle(app.path))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             let mut engine = Engine::new(commands);

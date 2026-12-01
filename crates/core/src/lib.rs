@@ -371,7 +371,12 @@ impl Engine {
 
     /// Records one use (capped) and re-ranks while preserving selection.
     pub fn record_use(&mut self, id: &CommandId) {
-        if self.catalog.iter().any(|command| &command.id == id) {
+        if self.catalog.iter().any(|command| &command.id == id)
+            || self
+                .results
+                .get()
+                .is_some_and(|results| results.iter().any(|command| &command.id == id))
+        {
             self.signals.record_use(id);
             self.bump_revision();
             self.invalidate_results();

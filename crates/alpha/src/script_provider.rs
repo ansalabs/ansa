@@ -50,6 +50,7 @@ pub fn script_commands(library: &ScriptLibrary) -> Vec<Command> {
             namespace: "script".into(),
         },
     )
+    .with_search_role(ansa_domain::SearchRole::Scripts)
     .with_subtitle(if count == 0 {
         "Run a local script with streamed output".to_owned()
     } else {
@@ -69,6 +70,7 @@ pub fn script_commands(library: &ScriptLibrary) -> Vec<Command> {
                 namespace: "script".into(),
             },
         )
+        .with_search_role(ansa_domain::SearchRole::Script)
         .with_subtitle(summary(script));
         if let Some(keyword) = &script.keyword {
             command = command.with_alias(keyword);

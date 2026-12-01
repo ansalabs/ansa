@@ -41,15 +41,18 @@ pub enum FeatureRecordKind {
     McpServer,
     /// Locally stored agent conversation metadata and messages.
     AgentConversation,
+    /// Window-management settings, commands, and saved layouts.
+    WindowManagement,
 }
 
 impl FeatureRecordKind {
     /// Every feature record kind.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Snippet,
         Self::Script,
         Self::McpServer,
         Self::AgentConversation,
+        Self::WindowManagement,
     ];
 
     /// Stable storage kind.
@@ -59,6 +62,7 @@ impl FeatureRecordKind {
             Self::Script => SCRIPT_RECORD_KIND,
             Self::McpServer => MCP_SERVER_RECORD_KIND,
             Self::AgentConversation => AGENT_CONVERSATION_RECORD_KIND,
+            Self::WindowManagement => "feature.window-management",
         }
     }
 
@@ -69,6 +73,7 @@ impl FeatureRecordKind {
             Self::Script => "script",
             Self::McpServer => "MCP server",
             Self::AgentConversation => "agent conversation",
+            Self::WindowManagement => "window management",
         }
     }
 
