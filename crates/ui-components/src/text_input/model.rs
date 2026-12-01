@@ -79,9 +79,18 @@ pub(crate) struct TextModel {
     /// The first marked update captures it; repeated marked updates reuse it;
     /// `replace_text` or `unmark` commits it as a single undo entry.
     composition_origin: Option<Snapshot>,
+    scalar_limit: Option<usize>,
 }
 
 impl TextModel {
+    pub(crate) fn set_scalar_limit(&mut self, limit: usize) {
+        self.scalar_limit = Some(limit);
+    }
+
+    fn scalar_limit(&self) -> usize {
+        self.scalar_limit.unwrap_or(MAX_TEXT_SCALARS)
+    }
+
     pub(crate) fn content(&self) -> &str {
         &self.content
     }
@@ -91,7 +100,7 @@ impl TextModel {
     /// Used when a form preloads an existing record. The value is bounded like
     /// any edit and always leaves the cursor at the end.
     pub(crate) fn set_content(&mut self, value: &str) {
-        self.content = value.chars().take(MAX_TEXT_SCALARS).collect();
+        self.content = value.chars().take(self.scalar_limit()).collect();
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
@@ -312,9 +321,10 @@ impl TextModel {
         let scalars = self.content[..range.start].chars().count()
             + new_text.chars().count()
             + self.content[range.end..].chars().count();
-        if scalars > MAX_TEXT_SCALARS {
+        let limit = self.scalar_limit();
+        if scalars > limit {
             Err(EditRejection::TextTooLong {
-                limit: MAX_TEXT_SCALARS,
+                limit,
                 would_be: scalars,
             })
         } else {

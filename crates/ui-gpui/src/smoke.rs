@@ -584,18 +584,216 @@ fn step(
             replace(&input, "snippets hello", window, cx);
         }
         51 => {
-            key("escape", window, cx);
+            let this = view.read(cx);
+            assert!(this.collection_input.focus_handle(cx).is_focused(window));
+            key("ctrl-k", window, cx);
         }
         52 => {
+            let this = view.read(cx);
+            assert!(this.feature_menu_open());
+            assert!(this.action_input.focus_handle(cx).is_focused(window));
+            let input = this.action_input.clone();
+            replace(&input, "edit snippet", window, cx);
+        }
+        53 => {
+            let this = view.read(cx);
+            assert_eq!(this.snippet_menu_items().len(), 1);
+            key("enter", window, cx);
+        }
+        54 => {
+            let this = view.read(cx);
+            assert!(this.form_open());
+            assert!(this.form_inputs[3].focus_handle(cx).is_focused(window));
+            key("tab", window, cx);
+            let this = view.read(cx);
+            assert!(this.form_inputs[0].focus_handle(cx).is_focused(window));
+            key("shift-tab", window, cx);
+        }
+        55 => {
+            let this = view.read(cx);
+            assert!(this.form_inputs[3].focus_handle(cx).is_focused(window));
+            let body = this.form_inputs[3].clone();
+            let long = format!(
+                "{}{}",
+                "Line of text\n".repeat(40),
+                r"Last line with a literal \n"
+            );
+            replace(&body, &long, window, cx);
+            key("enter", window, cx);
+            assert_eq!(body.read(cx).text(), format!("{long}\n"));
+            assert!(
+                view.read(cx).form_open(),
+                "Enter in the body must leave the form open"
+            );
+        }
+        56 => {
+            key("ctrl-enter", window, cx);
+        }
+        57 => {
+            let this = view.read(cx);
+            let form = this
+                .local
+                .form
+                .as_ref()
+                .expect("storage-free fixture cannot save");
+            assert!(form.error.is_some(), "Ctrl+Enter must submit the form");
+            let body = this.form_inputs[3].clone();
+            replace(&body, "Hello {date}", window, cx);
+        }
+        58 => {
+            key("escape", window, cx);
+        }
+        59 => {
+            let this = view.read(cx);
+            assert!(!this.form_open());
+            assert!(this.collection_input.focus_handle(cx).is_focused(window));
+            key("escape", window, cx);
+        }
+        60 => {
             let this = view.read(cx);
             assert!(
                 this.local.mode.is_none(),
                 "Escape must leave the feature mode and clear the query"
             );
             let input = this.input.clone();
+            replace(&input, "snippets", window, cx);
+        }
+        61 => {
+            key("enter", window, cx);
+        }
+        62 => {
+            let this = view.read(cx);
+            assert!(this.form_open());
+            assert!(this.form_inputs[3].focus_handle(cx).is_focused(window));
+            key("ctrl-k", window, cx);
+        }
+        63 => {
+            let this = view.read(cx);
+            assert_eq!(this.local.form.as_ref().unwrap().placeholder, Some(0));
+            key("down", window, cx);
+            key("enter", window, cx);
+        }
+        64 => {
+            let this = view.read(cx);
+            let body = this.form_inputs[3].clone();
+            assert_eq!(body.read(cx).text(), "{time}");
+            replace(&body, "", window, cx);
+            key("shift-tab", window, cx);
+            let tags = view.read(cx).form_inputs[2].clone();
+            assert!(tags.focus_handle(cx).is_focused(window));
+            replace(&tags, "replies", window, cx);
+        }
+        65 => {
+            key("enter", window, cx);
+            assert_eq!(view.read(cx).local.form.as_ref().unwrap().tags, ["replies"]);
+            key("ctrl-backspace", window, cx);
+            assert!(view.read(cx).local.form.as_ref().unwrap().tags.is_empty());
+        }
+        66 => {
+            key("escape", window, cx);
+            let this = view.read(cx);
+            assert!(!this.form_open());
+            let input = this.input.clone();
+            replace(&input, "scripts", window, cx);
+        }
+        67 => {
+            key("enter", window, cx);
+        }
+        68 => {
+            let this = view.read(cx);
+            assert!(this.form_inputs[2].focus_handle(cx).is_focused(window));
+            key("ctrl-enter", window, cx);
+        }
+        69 => {
+            let this = view.read(cx);
+            assert_eq!(this.local.form.as_ref().unwrap().error_field, Some(0));
+            let name = this.form_inputs[0].clone();
+            let program = this.form_inputs[2].clone();
+            let arguments = this.form_inputs[3].clone();
+            replace(&name, "Show notes", window, cx);
+            replace(&program, "notepad.exe", window, cx);
+            replace(&arguments, r#""C:\Notes\Today notes.txt""#, window, cx);
+        }
+        70 => {
+            let this = view.read(cx);
+            let form = this.local.form.as_ref().unwrap();
+            assert!(form.error.is_none());
+            assert_eq!(
+                crate::feature_mode::split_arguments(&form.values[3]).unwrap(),
+                [r"C:\Notes\Today notes.txt"]
+            );
+            let inputs = [0, 2, 3].map(|index| this.form_inputs[index].clone());
+            for input in inputs {
+                replace(&input, "", window, cx);
+            }
+        }
+        71 => {
+            key("escape", window, cx);
+            let this = view.read(cx);
+            assert!(!this.form_open());
+            key("escape", window, cx);
+        }
+        72 => {
+            let this = view.read(cx);
+            assert!(this.local.mode.is_none());
+            let input = this.input.clone();
+            replace(&input, "scripts", window, cx);
+        }
+        73 => {
+            view.update(cx, |this, cx| {
+                if let Some(crate::feature_mode::FeatureMode::Scripts(mode)) =
+                    this.local.mode.as_mut()
+                {
+                    let mut row = crate::views::scripts::ScriptRow::new(
+                        "show-notes",
+                        "Show notes",
+                        "notepad.exe",
+                    );
+                    row.args = vec![r"C:\Notes\Today notes.txt".into()];
+                    row.cwd = Some(r"C:\Notes".into());
+                    row.description = "Open today’s local notes.".into();
+                    mode.replace_rows(vec![row]);
+                }
+                cx.notify();
+            });
+        }
+        74 => {
+            let input = view.read(cx).collection_input.clone();
+            replace(&input, "no such command", window, cx);
+        }
+        75 => {
+            let this = view.read(cx);
+            assert!(this.local.mode.as_ref().unwrap().rows().is_empty());
+            let input = this.collection_input.clone();
+            replace(&input, "show notes", window, cx);
+        }
+        76 => {
+            key("ctrl-k", window, cx);
+        }
+        77 => {
+            let input = view.read(cx).action_input.clone();
+            replace(&input, "edit script", window, cx);
+        }
+        78 => {
+            key("enter", window, cx);
+        }
+        79 => {
+            let this = view.read(cx);
+            let form = this.local.form.as_ref().unwrap();
+            assert_eq!(form.title(), "Edit Script");
+            assert_eq!(form.values[4], r"C:\Notes");
+            assert_eq!(
+                crate::feature_mode::split_arguments(&form.values[3]).unwrap(),
+                [r"C:\Notes\Today notes.txt"]
+            );
+            key("escape", window, cx);
+        }
+        80 => {
+            key("escape", window, cx);
+            let input = view.read(cx).input.clone();
             replace(&input, "integration", window, cx);
         }
-        53 => {
+        81 => {
             let this = view.read(cx);
             assert_eq!(this.engine.query(), "integration");
             let results = this.engine.results();
@@ -641,29 +839,414 @@ fn step(
                 this.input.focus_handle(cx).is_focused(window),
                 "search results must keep focus in the query field"
             );
-            // Escape at the root either hides the launcher or tells the truth
-            // about the missing global summon route. No real hotkey
-            // registration is required for this assertion.
-            key("escape", window, cx);
+            let input = this.input.clone();
+            view.update(cx, semantic_search_fixture);
+            replace(&input, "snipp", window, cx);
+        }
+        82 => {
             let this = view.read(cx);
-            #[cfg(any(windows, target_os = "macos"))]
-            let hidden = !this.visible && this.engine.is_hidden();
-            #[cfg(not(any(windows, target_os = "macos")))]
-            let hidden = false;
+            let selected = this.engine.selected().unwrap();
+            assert_eq!(selected.id.as_str(), ansa_alpha::SNIPPET_MANAGE_COMMAND_ID);
+            assert_eq!(
+                result_presentation::command(selected).primary,
+                Some("Open Snippets")
+            );
+            let input = this.input.clone();
+            replace(&input, "scrit", window, cx);
+        }
+        83 => {
+            let this = view.read(cx);
+            let selected = this.engine.selected().unwrap();
+            assert_eq!(selected.id.as_str(), ansa_alpha::SCRIPT_MANAGE_COMMAND_ID);
+            assert_eq!(
+                result_presentation::command(selected).primary,
+                Some("Open Scripts")
+            );
+            let input = this.input.clone();
+            replace(&input, "demo", window, cx);
+        }
+        84 => {
+            let this = view.read(cx);
+            let results = this.engine.results();
             assert!(
-                hidden
-                    || this.status.contains("Global summon unavailable")
-                    || this.status.contains("cannot safely hide"),
-                "Escape at the root must hide the launcher or report a truthful dismissal limit: {}",
-                this.status
+                results
+                    .iter()
+                    .any(|result| result.search_role == ansa_domain::SearchRole::ClipboardImage)
             );
-            println!(
-                "Ansa interaction smoke: 54 synthetic widget/action stages passed, including the no-mouse search/act/dismiss journey, first/last and Ctrl+N/P navigation, action-panel edges, provider-backed results, explicit clipboard/snippets/scripts/windows modes, glass, light/dark theme toggling, bounded emoji navigation and keyboard-only setup traversal. Native global-hotkey summon, real clipboard capture and real insertion are not simulated. No clipboard writes or external app launches."
+            assert!(
+                results
+                    .iter()
+                    .any(|result| matches!(result.kind, CommandKind::Application { .. }))
             );
-            cx.quit();
+            #[cfg(windows)]
+            replace(&this.input.clone(), "Left Half", window, cx);
+            #[cfg(not(windows))]
+            {
+                finish(window, cx, view, 85);
+                return;
+            }
+        }
+        #[cfg(windows)]
+        85 => {
+            let this = view.read(cx);
+            assert!(this.local.mode.is_none());
+            let command = this.engine.selected().unwrap();
+            assert_eq!(command.id.as_str(), "window:left-half");
+            assert_eq!(
+                result_presentation::command(command).primary,
+                Some("Apply Layout")
+            );
+            replace(&this.input.clone(), "window management", window, cx);
+        }
+        #[cfg(windows)]
+        86 => {
+            let this = view.read(cx);
+            assert!(
+                matches!(&this.local.mode, Some(crate::feature_mode::FeatureMode::Windows(mode)) if mode.catalog && mode.rows().len() > 40)
+            );
+            replace(&this.input.clone(), "Switch Windows", window, cx);
+        }
+        #[cfg(windows)]
+        87 => {
+            assert_eq!(
+                view.read(cx).engine.selected().unwrap().id.as_str(),
+                ansa_alpha::WINDOW_MANAGE_COMMAND_ID
+            );
+            key("enter", window, cx);
+        }
+        #[cfg(windows)]
+        88 => {
+            use ansa_platform_api::window::{WindowBounds, WindowInfo, WindowState};
+            view.update(cx, |this, cx| {
+                let Some(crate::feature_mode::FeatureMode::Windows(mode)) =
+                    this.local.mode.as_mut()
+                else {
+                    panic!("switch windows did not open")
+                };
+                assert!(!mode.catalog);
+                let exe = std::env::var_os("WINDIR")
+                    .map(PathBuf::from)
+                    .unwrap()
+                    .join("System32/notepad.exe")
+                    .to_string_lossy()
+                    .into_owned();
+                mode.replace_fixture([
+                    (
+                        WindowInfo::new(
+                            10,
+                            "Meeting notes — Notepad",
+                            "Notepad",
+                            0,
+                            WindowBounds::new(0, 0, 640, 480),
+                            true,
+                            Some(0),
+                            WindowState::Normal,
+                        ),
+                        Some(exe),
+                    ),
+                    (
+                        WindowInfo::new(
+                            11,
+                            "Documents — File Explorer",
+                            "File Explorer",
+                            0,
+                            WindowBounds::new(0, 0, 800, 600),
+                            false,
+                            Some(0),
+                            WindowState::Maximized,
+                        ),
+                        std::env::var_os("WINDIR")
+                            .map(PathBuf::from)
+                            .map(|path| path.join("explorer.exe").to_string_lossy().into_owned()),
+                    ),
+                    (
+                        WindowInfo::new(
+                            12,
+                            "Calculator",
+                            "Calculator",
+                            0,
+                            WindowBounds::new(0, 0, 300, 400),
+                            false,
+                            Some(0),
+                            WindowState::Minimized,
+                        ),
+                        None,
+                    ),
+                ]);
+                cx.notify();
+            });
+        }
+        #[cfg(windows)]
+        89 => key("ctrl-k", window, cx),
+        #[cfg(windows)]
+        90 => {
+            assert!(view.read(cx).feature_menu_open());
+            key("down", window, cx);
+            key("enter", window, cx);
+            let this = view.read(cx);
+            assert_eq!(
+                this.local.window_menu.as_ref().unwrap().title,
+                "Apply Window Layout"
+            );
+            replace(&this.action_input.clone(), "quarter", window, cx);
+        }
+        #[cfg(windows)]
+        91 => {
+            assert_eq!(view.read(cx).window_menu_items().len(), 4);
+            key("escape", window, cx);
+            view.update(cx, |this, cx| {
+                this.open_window_editor(crate::window_editor::EditorKind::Preset(None), window, cx)
+            });
+            let inputs = view.read(cx).form_inputs.clone();
+            replace(&inputs[0], "Research Tile", window, cx);
+            replace(&inputs[3], "5, 10, 60, 80", window, cx);
+        }
+        #[cfg(windows)]
+        92 => {
+            assert!(view.read(cx).local.window_config.editor.is_some());
+            key("enter", window, cx);
+            let this = view.read(cx);
+            assert!(
+                this.local
+                    .window_config
+                    .settings
+                    .presets
+                    .values()
+                    .any(|preset| preset.name == "Research Tile")
+            );
+            replace(&this.input.clone(), "Research Tile", window, cx);
+        }
+        #[cfg(windows)]
+        93 => {
+            assert!(
+                view.read(cx)
+                    .engine
+                    .selected()
+                    .is_some_and(|command| command.id.local().starts_with("custom-"))
+            );
+            use ansa_alpha::window_settings::LayoutWindow;
+            view.update(cx, |this, cx| {
+                this.open_window_editor(
+                    crate::window_editor::EditorKind::Layout(
+                        None,
+                        vec![
+                            LayoutWindow {
+                                app: "Notepad".into(),
+                                title: "Meeting notes — Notepad".into(),
+                                display: [0, 0, 1920, 1040],
+                                edges: [0, 0, 80, 120],
+                                maximized: false,
+                                launch: None,
+                                artwork: std::env::var_os("WINDIR").map(PathBuf::from).map(
+                                    |path| {
+                                        path.join("System32/notepad.exe")
+                                            .to_string_lossy()
+                                            .into_owned()
+                                    },
+                                ),
+                            },
+                            LayoutWindow {
+                                app: "Terminal".into(),
+                                title: "PowerShell".into(),
+                                display: [0, 0, 1920, 1040],
+                                edges: [80, 0, 120, 120],
+                                maximized: false,
+                                launch: None,
+                                artwork: None,
+                            },
+                        ],
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            replace(
+                &view.read(cx).form_inputs[0].clone(),
+                "Research Workspace",
+                window,
+                cx,
+            );
+        }
+        #[cfg(windows)]
+        94 => {
+            key("enter", window, cx);
+            let this = view.read(cx);
+            assert!(
+                this.local
+                    .window_config
+                    .settings
+                    .layouts
+                    .values()
+                    .any(|layout| layout.name == "Research Workspace")
+            );
+            replace(&this.input.clone(), "Research Workspace", window, cx);
+        }
+        #[cfg(windows)]
+        95 => {
+            assert!(
+                view.read(cx)
+                    .engine
+                    .selected()
+                    .is_some_and(|command| command.id.local().starts_with("layout-"))
+            );
+        }
+        #[cfg(windows)]
+        96 => {
+            finish(window, cx, view, 97);
             return;
         }
         _ => unreachable!(),
     }
-    window.on_next_frame(move |window, cx| step(view, stage + 1, appearance_bounds, window, cx));
+    let next = stage + 1;
+    let capture = match next {
+        47 => Some("snippets-empty"),
+        48 => Some("scripts-empty"),
+        51 => Some("snippets-populated"),
+        54 => Some("snippet-edit"),
+        62 => Some("snippet-create"),
+        68 => Some("script-create"),
+        70 => Some("script-preview"),
+        74 => Some("scripts-populated"),
+        75 => Some("scripts-no-results"),
+        79 => Some("script-edit"),
+        82 => Some("search-snipp"),
+        83 => Some("search-scrit"),
+        84 => Some("search-mixed"),
+        86 => Some("window-management-catalog"),
+        89 => Some("window-switch"),
+        90 => Some("window-actions"),
+        91 => Some("window-layout-picker"),
+        92 => Some("window-custom-editor"),
+        94 => Some("window-saved-layout-editor"),
+        _ => None,
+    };
+    if let Some(name) = capture.filter(|name| {
+        std::env::var("ANSA_UI_SMOKE_CAPTURE")
+            .is_ok_and(|filter| filter == "1" || name.starts_with(&filter))
+    }) {
+        window
+            .spawn(cx, async move |cx| {
+                let timer = cx.background_executor();
+                timer.timer(std::time::Duration::from_millis(250)).await;
+                eprintln!("ANSA_CAPTURE {name}");
+                timer.timer(std::time::Duration::from_secs(2)).await;
+                let _ = cx.update(|window, cx| step(view, next, appearance_bounds, window, cx));
+            })
+            .detach();
+    } else {
+        window.on_next_frame(move |window, cx| step(view, next, appearance_bounds, window, cx));
+    }
+}
+
+fn finish(window: &mut Window, cx: &mut App, view: Entity<Launcher>, stages: u8) {
+    // Escape at the root either hides the launcher or tells the truth
+    // about the missing global summon route. No real hotkey
+    // registration is required for this assertion.
+    key("escape", window, cx);
+    let this = view.read(cx);
+    #[cfg(any(windows, target_os = "macos"))]
+    let hidden = !this.visible && this.engine.is_hidden();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let hidden = false;
+    assert!(
+        hidden
+            || this.status.contains("Global summon unavailable")
+            || this.status.contains("cannot safely hide"),
+        "Escape at the root must hide the launcher or report a truthful dismissal limit: {}",
+        this.status
+    );
+    println!(
+        "Ansa interaction smoke: {stages} synthetic widget/action stages passed. No native global-hotkey simulation, clipboard writes, or external process launches."
+    );
+    cx.quit();
+}
+
+fn semantic_search_fixture(launcher: &mut Launcher, cx: &mut Context<Launcher>) {
+    use ansa_domain::SearchRole;
+
+    let application_id = CommandId::new("app:semantic-notepad").unwrap();
+    let application_path = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .map(|path| path.join("System32/notepad.exe"))
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/gedit"))
+        .to_string_lossy()
+        .into_owned();
+    let mut catalog = daily::builtin_commands();
+    catalog.push(
+        Command::new(
+            application_id.clone(),
+            "Notepad",
+            CommandKind::Application {
+                path: application_path.clone(),
+            },
+        )
+        .with_keywords(["demo"]),
+    );
+    launcher
+        .icon_sources
+        .insert(application_id, application_path);
+    launcher.replace_catalog(catalog);
+
+    let commands = [
+        (
+            "clipboard:900",
+            "Snippet reference notes",
+            "Notepad · 23 characters",
+            SearchRole::ClipboardText,
+        ),
+        (
+            "clipboard:901",
+            "Scrit examples for the team",
+            "Notepad · 27 characters",
+            SearchRole::ClipboardText,
+        ),
+        (
+            "clipboard:902",
+            "Copied image",
+            "Snipping Tool · 1280 × 720 px",
+            SearchRole::ClipboardImage,
+        ),
+        (
+            "snippet:example",
+            "Customer reply",
+            "Thanks for reaching out.",
+            SearchRole::Snippet,
+        ),
+        (
+            "script:example",
+            "Build notes",
+            "Generate local release notes",
+            SearchRole::Script,
+        ),
+        (
+            "window:900",
+            "Notes – Notepad",
+            "Notepad · display 1",
+            SearchRole::OpenWindow,
+        ),
+    ];
+    let commands = commands
+        .into_iter()
+        .map(|(id, title, subtitle, role)| {
+            let id = CommandId::new(id).unwrap();
+            Command::new(
+                id.clone(),
+                title,
+                CommandKind::Feature {
+                    namespace: id.namespace().into(),
+                },
+            )
+            .with_subtitle(subtitle)
+            .with_search_role(role)
+            .with_keywords(["demo"])
+        })
+        .collect();
+    launcher
+        .registry
+        .register_provider(ansa_alpha::FeatureCommandProvider::new(
+            "semantic-fixture",
+            -40,
+            commands,
+        ));
+    cx.notify();
 }

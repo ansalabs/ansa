@@ -8,14 +8,16 @@
 
 use super::FeatureView;
 use ansa_platform_api::window::{
-    WindowAction, WindowInfo, WindowOutcome, list_windows, perform_window_action,
+    WindowAction, WindowInfo, WindowOutcome, list_windows,
+    management::{COMMANDS, Operation},
+    perform_window_action,
 };
 
 pub(crate) const VIEW: FeatureView = FeatureView {
     id: "windows",
-    title: "Window actions",
+    title: "Switch Windows",
     record_kind: None,
-    state: "Native window list, focus, minimize/maximize/restore and snapping are available; the shell mode is wired by A0",
+    state: "Searchable application windows and a Windows command catalog with contextual actions",
     owner: "views/windows.rs",
 };
 
@@ -34,6 +36,11 @@ pub(crate) struct WindowRow {
     pub(crate) display: String,
     /// Whether the window was focused at snapshot time.
     pub(crate) focused: bool,
+    pub(crate) operation: Option<Operation>,
+    pub(crate) icon_source: Option<String>,
+    pub(crate) command_id: Option<String>,
+    pub(crate) shortcut: String,
+    pub(crate) frequent: bool,
 }
 
 impl WindowRow {
@@ -52,6 +59,11 @@ impl WindowRow {
                 .map(|display| format!("display {}", display.saturating_add(1)))
                 .unwrap_or_else(|| "display unknown".to_owned()),
             focused: info.focused,
+            operation: None,
+            icon_source: None,
+            command_id: None,
+            shortcut: String::new(),
+            frequent: false,
         }
     }
 
@@ -59,11 +71,26 @@ impl WindowRow {
         if query.is_empty() {
             return true;
         }
-        let query = query.to_ascii_lowercase();
-        self.title.to_ascii_lowercase().contains(&query)
-            || self.app.to_ascii_lowercase().contains(&query)
-            || self.state.contains(&query)
-            || self.display.contains(&query)
+        let query = query.to_lowercase();
+        let text = format!(
+            "{} {} {} {}",
+            self.title, self.app, self.state, self.display
+        )
+        .to_lowercase();
+        if self.command_id.is_some() {
+            return query.split_whitespace().all(|word| text.contains(word));
+        }
+        if text.contains(&query) {
+            return true;
+        }
+        [&self.title, &self.app].into_iter().any(|field| {
+            let field = field.to_lowercase();
+            let mut chars = field.chars();
+            query
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .all(|c| chars.any(|part| part == c))
+        })
     }
 }
 
@@ -75,20 +102,235 @@ pub(crate) struct WindowMode {
     query: String,
     selected: usize,
     status: String,
+    pub(crate) catalog: bool,
+    #[cfg(windows)]
+    pub(crate) targets:
+        std::collections::HashMap<u64, ansa_platform_api::window::management::Target>,
 }
 
 impl WindowMode {
     /// Creates the mode and takes an initial native snapshot.
-    pub(crate) fn open() -> Self {
+    pub(crate) fn open(catalog: bool) -> Self {
         let mut mode = Self {
             all: Vec::new(),
             rows: Vec::new(),
             query: String::new(),
             selected: 0,
             status: "Enumerating windows...".to_owned(),
+            catalog,
+            #[cfg(windows)]
+            targets: Default::default(),
         };
-        mode.refresh();
+        if catalog {
+            mode.status = "Window Management".into();
+            mode.all = COMMANDS
+                .iter()
+                .enumerate()
+                .map(|(index, definition)| WindowRow {
+                    id: index as u64,
+                    title: definition.title.into(),
+                    app: definition.alias.into(),
+                    display: definition.family.into(),
+                    state: "",
+                    focused: false,
+                    operation: Some(definition.operation),
+                    icon_source: None,
+                    command_id: Some(definition.id.into()),
+                    shortcut: String::new(),
+                    frequent: false,
+                })
+                .collect();
+            mode.rebuild_rows();
+        } else if !cfg!(windows) {
+            mode.refresh();
+        }
         mode
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn configure_catalog(
+        &mut self,
+        settings: &ansa_alpha::window_settings::WindowSettings,
+        usage: impl Fn(&str) -> u32,
+    ) {
+        if !self.catalog {
+            return;
+        }
+        let mut next = Self::open(true).all;
+        for (id, title, description) in [
+            ("move-exact", "Move Window", "Set a work-area position"),
+            ("resize-exact", "Resize Window", "Set a width and height"),
+            (
+                "window-grid",
+                "Toggle Window Grid",
+                "Select a rectangular region",
+            ),
+            (
+                "choose-display",
+                "Move to Display",
+                "Choose a destination display",
+            ),
+        ] {
+            let family = if id == "choose-display" {
+                "Display Management"
+            } else {
+                "Size and Position"
+            };
+            let index = next
+                .iter()
+                .rposition(|row| row.display == family)
+                .map_or(next.len(), |index| index + 1);
+            next.insert(index, catalog_row(id, title, description, family, None));
+        }
+        for (id, title, description) in [
+            (
+                "new-preset",
+                "Create Window Management Command",
+                "Define a window position",
+            ),
+            (
+                "capture-layout",
+                "Save Current Window Layout",
+                "Capture your current arrangement",
+            ),
+            (
+                "new-layout",
+                "Create Window Layout",
+                "Start with an empty arrangement",
+            ),
+            ("settings", "Window Management Settings", "Gaps and cycling"),
+        ] {
+            let family = if id.contains("layout") {
+                "Saved Layouts"
+            } else if id == "settings" {
+                "Preferences"
+            } else {
+                "Custom Commands"
+            };
+            next.push(catalog_row(id, title, description, family, None));
+        }
+        next.extend(settings.presets.iter().map(|(id, preset)| {
+            let operation = ansa_platform_api::window::management::Region::from_edges(preset.edges)
+                .map(Operation::Tile);
+            catalog_row(
+                id,
+                &preset.name,
+                "Custom placement",
+                "Custom Commands",
+                operation,
+            )
+        }));
+        next.extend(settings.layouts.iter().map(|(id, layout)| {
+            catalog_row(
+                id,
+                &layout.name,
+                &format!("{} windows", layout.windows.len()),
+                "Saved Layouts",
+                None,
+            )
+        }));
+        let next_family = ["Custom Commands", "Saved Layouts", "Preferences"];
+        next.sort_by_key(|row| {
+            next_family
+                .iter()
+                .position(|family| *family == row.display)
+                .map_or(0, |index| index + 1)
+        });
+        for row in &mut next {
+            if let Some(operation @ (Operation::Tile(_) | Operation::Preset { .. })) = row
+                .command_id
+                .as_deref()
+                .and_then(|id| settings.operation(id))
+            {
+                row.operation = Some(operation);
+            }
+            let Some(prefs) = row
+                .command_id
+                .as_ref()
+                .and_then(|id| settings.commands.get(id))
+            else {
+                continue;
+            };
+            if !prefs.alias.is_empty() {
+                row.app = prefs.alias.clone();
+            }
+            row.shortcut = prefs.hotkey.clone();
+            if prefs.disabled {
+                row.state = "disabled";
+            }
+        }
+        let frequent = |row: &WindowRow| {
+            let id = row.command_id.as_deref().unwrap_or_default();
+            row.state != "disabled"
+                && (settings
+                    .commands
+                    .get(id)
+                    .is_some_and(|entry| entry.favorite)
+                    || usage(id) >= 2)
+        };
+        next.sort_by_key(|row| !frequent(row));
+        for (index, row) in next.iter_mut().enumerate() {
+            row.id = index as u64;
+            row.frequent = frequent(row);
+        }
+        self.all = next;
+        self.rebuild_rows();
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn checked_snapshot(
+        active: Option<u64>,
+    ) -> Result<Vec<(WindowRow, ansa_platform_api::window::management::Target)>, String> {
+        use ansa_platform_api::window::management::{capture_window, icon_source};
+        let mut windows = list_windows().map_err(|error| error.to_string())?;
+        windows.sort_by_key(|row| Some(row.id) != active);
+        Ok(windows
+            .into_iter()
+            .filter_map(|info| {
+                let target = capture_window(info.id, info.pid)?;
+                let mut row = WindowRow::from_info(&info);
+                row.focused = Some(info.id) == active || row.focused;
+                row.icon_source = icon_source(&target);
+                Some((row, target))
+            })
+            .collect())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn replace_snapshot(
+        &mut self,
+        snapshot: Result<Vec<(WindowRow, ansa_platform_api::window::management::Target)>, String>,
+    ) {
+        match snapshot {
+            Ok(rows) => {
+                self.all.clear();
+                self.targets.clear();
+                for (row, target) in rows {
+                    self.targets.insert(row.id, target);
+                    self.all.push(row);
+                }
+                self.status = format!("{} open windows", self.all.len());
+                self.rebuild_rows();
+            }
+            Err(reason) => self.status = reason,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn replace_fixture(
+        &mut self,
+        windows: impl IntoIterator<Item = (WindowInfo, Option<String>)>,
+    ) {
+        self.all = windows
+            .into_iter()
+            .map(|(info, icon)| {
+                let mut row = WindowRow::from_info(&info);
+                row.icon_source = icon;
+                row
+            })
+            .collect();
+        self.status = format!("{} open windows", self.all.len());
+        self.rebuild_rows();
     }
 
     /// Re-enumerates windows, preserving the current query.
@@ -211,6 +453,29 @@ impl WindowMode {
     }
 }
 
+#[cfg(windows)]
+fn catalog_row(
+    id: &str,
+    title: &str,
+    app: &str,
+    family: &str,
+    operation: Option<Operation>,
+) -> WindowRow {
+    WindowRow {
+        id: 0,
+        title: title.into(),
+        app: app.into(),
+        state: "",
+        display: family.into(),
+        focused: false,
+        operation,
+        icon_source: None,
+        command_id: Some(id.into()),
+        shortcut: String::new(),
+        frequent: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +489,11 @@ mod tests {
             state: WindowState::Normal.label(),
             display: "display 1".to_owned(),
             focused: false,
+            operation: None,
+            icon_source: None,
+            command_id: None,
+            shortcut: String::new(),
+            frequent: false,
         }
     }
 
@@ -235,6 +505,7 @@ mod tests {
             query: String::new(),
             selected: 0,
             status: String::new(),
+            ..WindowMode::open(false)
         };
         mode.rebuild_rows();
         assert_eq!(mode.rows().len(), 2);
@@ -258,6 +529,7 @@ mod tests {
             query: String::new(),
             selected: 0,
             status: String::new(),
+            ..WindowMode::open(false)
         };
         mode.rebuild_rows();
         mode.select(-1);
@@ -278,6 +550,7 @@ mod tests {
             query: String::new(),
             selected: 0,
             status: String::new(),
+            ..WindowMode::open(false)
         };
         assert_eq!(mode.actions().len(), 11);
         assert!(mode.actions().contains(&WindowAction::Focus));

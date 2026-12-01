@@ -3,9 +3,15 @@
 //! Owns the result list itself, including the favorites divider and per-row
 //! hit-testing. Selection state lives in the engine; this view only renders it.
 
-use crate::launcher_view::{command_icon, command_kind};
-use crate::visual::{MONO, ROW_HEIGHT, ScrollThumb, command_tile, highlight, section};
+use crate::visual::{MONO, ROW_HEIGHT, ScrollThumb, highlight, section};
 use crate::*;
+
+const LIST_INSET: f32 = 8.;
+const ROW_PADDING: f32 = 10.;
+const ROW_GAP: f32 = 12.;
+const ARTWORK_SIZE: f32 = 30.;
+const CATEGORY_WIDTH: f32 = 80.;
+const ALIAS_WIDTH: f32 = 92.;
 
 impl Launcher {
     /// Empty-query ranking already puts all pinned commands first.
@@ -66,7 +72,12 @@ impl Launcher {
         #[cfg(not(feature = "upstream-candidate"))]
         let list = list.track_scroll(self.scroll.clone());
 
-        let results = div().id("results-list").size_full().flex().flex_col().p_2();
+        let results = div()
+            .id("results-list")
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(LIST_INSET));
         #[cfg(feature = "upstream-candidate")]
         let results = results
             .role(Role::List)
@@ -96,15 +107,21 @@ impl Launcher {
         let hover_id = command_id.clone();
         let token = self.engine.query_token();
         let pinned = self.engine.signals().is_favorite(&command.id);
-        let artwork = command_tile(
-            command_icon(&command.kind),
-            self.icon_sources.get(&command.id).map(String::as_str),
-            &self.data_dir.join("icons"),
-            28.,
-            palette,
-            window,
-            cx,
-        );
+        let presentation = result_presentation::command(command);
+        let artwork = self.result_artwork(command, ARTWORK_SIZE, palette, window, cx);
+        // GPUI 0.2 measures nowrap text before the flex column's width
+        // resolves. Give both lines a definite width for ellipsis measurement.
+        let reserved = 2.
+            + 2. * (LIST_INSET + ROW_PADDING + ROW_GAP)
+            + ARTWORK_SIZE
+            + CATEGORY_WIDTH
+            + if command.alias.is_some() {
+                ALIAS_WIDTH + 8.
+            } else {
+                0.
+            }
+            + if pinned { 14. + 8. } else { 0. };
+        let text_width = (window.viewport_size().width - px(reserved)).max(px(0.));
         let title = command.title.clone();
         let subtitle = command.subtitle.clone().unwrap_or_default();
         #[cfg(feature = "upstream-candidate")]
@@ -119,8 +136,8 @@ impl Launcher {
             .flex()
             .items_center()
             .line_height(px(20.))
-            .gap_3()
-            .px(px(10.))
+            .gap(px(ROW_GAP))
+            .px(px(ROW_PADDING))
             .rounded(px(8.))
             .when(selected, |el| el.bg(theme.surface_raised))
             .hover(|el| el.bg(palette.hover))
@@ -175,10 +192,12 @@ impl Launcher {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
+                    .flex_col()
+                    .justify_center()
+                    .line_height(px(17.))
                     .child(
                         div()
+                            .w(text_width)
                             .min_w_0()
                             .truncate()
                             .text_size(px(14.))
@@ -187,9 +206,10 @@ impl Launcher {
                     .when(!subtitle.is_empty(), |el| {
                         el.child(
                             div()
+                                .w(text_width)
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(13.))
+                                .text_size(px(11.))
                                 .text_color(palette.subtle)
                                 .child(subtitle),
                         )
@@ -214,14 +234,16 @@ impl Launcher {
                                 .font_family(MONO)
                                 .text_size(px(11.))
                                 .line_height(px(20.))
+                                .max_w(px(ALIAS_WIDTH))
+                                .truncate()
                                 .child(alias),
                         )
                     })
                     .child(
                         div()
-                            .w(px(80.))
+                            .w(px(CATEGORY_WIDTH))
                             .text_right()
-                            .child(command_kind(&command.kind)),
+                            .child(presentation.category),
                     ),
             );
         #[cfg(feature = "upstream-candidate")]

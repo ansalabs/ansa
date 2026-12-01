@@ -32,6 +32,8 @@ use visual::{Icon, Palette, icon, keys};
 #[cfg(any(not(windows), test))]
 mod catalog_dispatch;
 mod clipboard_surface;
+mod collection_editor;
+mod collection_surface;
 mod compat;
 mod daily;
 mod dispatch;
@@ -40,6 +42,7 @@ mod input;
 mod launcher_view;
 mod link_preview;
 mod navigation;
+mod result_presentation;
 mod script_surface;
 mod shell;
 mod snippet_surface;
@@ -66,6 +69,9 @@ actions!(
         First,
         Last,
         Execute,
+        SaveCollection,
+        BrowsePath,
+        RemoveTag,
         Actions,
         Escape,
         Quit,
@@ -80,3 +86,7 @@ actions!(
 
 #[cfg(debug_assertions)]
 mod smoke;
+#[cfg(windows)]
+mod window_editor;
+#[cfg(windows)]
+mod window_surface;

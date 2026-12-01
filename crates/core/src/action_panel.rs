@@ -27,6 +27,12 @@ pub enum ActionId {
     CopyTarget,
     /// Pins or unpins the selected command.
     ToggleFavorite,
+    /// Opens preferences for the selected window command.
+    ConfigureWindowCommand,
+    /// Opens a copy of the selected layout preset for editing.
+    DuplicateWindowCommand,
+    /// Opens general Window Management preferences.
+    WindowManagementSettings,
 }
 
 /// The engine state a panel was opened against.

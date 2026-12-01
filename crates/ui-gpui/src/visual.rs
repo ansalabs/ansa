@@ -40,6 +40,8 @@ pub(crate) struct Palette {
     pub(crate) key: Hsla,
     pub(crate) accent_text: Hsla,
     pub(crate) scrollbar: Hsla,
+    pub(crate) field: Hsla,
+    pub(crate) focus_border: Hsla,
 }
 
 impl Palette {
@@ -60,9 +62,40 @@ impl Palette {
             key: theme.surface_raised,
             accent_text: rgb(accent_text).into(),
             scrollbar: rgb(scrollbar).into(),
+            field: theme.surface,
+            focus_border: theme.accent,
         }
     }
 
+    pub(crate) fn collection(light: bool) -> Self {
+        let mut palette = Self::new(light);
+        if light {
+            palette.field = rgb(0xf8f8f8).into();
+            palette.focus_border = rgb(0x77777f).into();
+        } else {
+            palette.theme.background = rgb(0x191919).into();
+            palette.theme.surface = rgb(0x202020).into();
+            palette.theme.surface_raised = rgb(0x2b2b2b).into();
+            palette.theme.text = rgb(0xf2f2f2).into();
+            palette.theme.muted_text = rgb(0x98989f).into();
+            palette.theme.border = rgb(0x3a3a3a).into();
+            palette.subtle = rgb(0xa1a1aa).into();
+            palette.line = palette.theme.border;
+            palette.footer = palette.theme.surface;
+            palette.hover = rgb(0x303030).into();
+            palette.key = rgb(0x303030).into();
+            palette.field = rgb(0x262626).into();
+            palette.focus_border = rgb(0x85858b).into();
+        }
+        palette
+    }
+
+    pub(crate) fn collection_input_theme(self) -> Theme {
+        Theme {
+            accent: self.focus_border,
+            ..self.theme
+        }
+    }
     pub(crate) fn input_theme(self) -> Theme {
         Theme {
             muted_text: self.subtle,
@@ -123,6 +156,68 @@ icons! {
     Clipboard => "clipboard",
     Layers => "layers",
     ChevronDown => "chevron-down",
+    Terminal => "terminal",
+    Plus => "plus",
+    Edit => "edit",
+    Trash => "trash",
+    Play => "play",
+    Stop => "stop",
+    ClipboardList => "clipboard-list",
+    ClipboardImage => "clipboard-image",
+    ClipboardFile => "clipboard-file",
+    Documents => "documents",
+    Code => "code",
+    WindowLayout => "window-layout",
+    WindowMinimize => "window-minimize",
+    WindowRestore => "window-restore",
+    WindowDisplay => "window-display",
+    WindowDisplayPrevious => "window-display-previous",
+    WindowMove => "window-move",
+    WindowClose => "window-close",
+    Windows => "windows",
+    CheckList => "check-list",
+}
+
+pub(crate) fn window_layout_tile(
+    region: ansa_platform_api::window::management::Region,
+    size: f32,
+    palette: Palette,
+) -> Div {
+    let [x, y, width, height] = region.normalized();
+    let w = size * 0.62;
+    let h = size * 0.46;
+    let stroke = (size * 0.045).clamp(1., 2.5);
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .bg(palette.theme.surface)
+        .child(
+            div()
+                .relative()
+                .w(px(w))
+                .h(px(h))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(2.))
+                        .border(px(stroke))
+                        .border_color(palette.accent_text),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(stroke + (w - 2. * stroke) * x))
+                        .top(px(stroke + (h - 2. * stroke) * y))
+                        .w(px((w - 2. * stroke) * width))
+                        .h(px((h - 2. * stroke) * height))
+                        .bg(palette.accent_text.opacity(0.64)),
+                ),
+        )
 }
 
 pub(crate) fn icon(glyph: Icon, size: f32, color: Hsla) -> Div {
@@ -136,6 +231,16 @@ pub(crate) fn icon(glyph: Icon, size: f32, color: Hsla) -> Div {
 }
 
 pub(crate) fn tile(glyph: Icon, size: f32, palette: Palette) -> Div {
+    let light = palette.theme.background.l > 0.5;
+    let color = match glyph {
+        Icon::Clipboard | Icon::ClipboardList | Icon::ClipboardImage | Icon::ClipboardFile => {
+            palette.accent_text
+        }
+        Icon::Doc | Icon::Documents => rgb(if light { 0x6941a5 } else { 0xc4a5ea }).into(),
+        Icon::Terminal | Icon::Code => rgb(if light { 0x236d50 } else { 0x8fcaaa }).into(),
+        Icon::WindowLayout | Icon::Windows => rgb(if light { 0x805825 } else { 0xd6b17c }).into(),
+        _ => palette.theme.muted_text,
+    };
     div()
         .flex()
         .flex_none()
@@ -146,11 +251,7 @@ pub(crate) fn tile(glyph: Icon, size: f32, palette: Palette) -> Div {
         .bg(palette.theme.surface)
         .border_1()
         .border_color(palette.theme.border)
-        .child(icon(
-            glyph,
-            ((size * 0.28).round() * 2.).min(20.),
-            palette.theme.muted_text,
-        ))
+        .child(icon(glyph, ((size * 0.28).round() * 2.).min(20.), color))
 }
 
 struct AppIcon;

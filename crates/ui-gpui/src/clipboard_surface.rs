@@ -16,9 +16,13 @@ use gpui::{AnyElement, Div, ObjectFit, deferred, img};
 
 fn type_icon(kind: ClipboardKind) -> Icon {
     match kind {
-        ClipboardKind::Text => Icon::Doc,
+        ClipboardKind::Text => {
+            result_presentation::feature(ansa_domain::SearchRole::ClipboardText).glyph
+        }
         ClipboardKind::Link => Icon::Link,
-        ClipboardKind::Image => Icon::Image,
+        ClipboardKind::Image => {
+            result_presentation::feature(ansa_domain::SearchRole::ClipboardImage).glyph
+        }
     }
 }
 
@@ -256,7 +260,7 @@ pub(crate) fn body(
             match filter {
                 ClipboardTypeFilter::Image => Icon::Image,
                 ClipboardTypeFilter::Link => Icon::Link,
-                _ => Icon::Clipboard,
+                _ => result_presentation::feature(ansa_domain::SearchRole::ClipboardHistory).glyph,
             },
             "No clipboard entries",
             empty_hint,
@@ -875,7 +879,11 @@ pub(crate) fn footer(launcher: &Launcher, palette: Palette, cx: &mut Context<Lau
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(icon(Icon::Clipboard, 16., palette.subtle))
+                .child(icon(
+                    result_presentation::feature(ansa_domain::SearchRole::ClipboardHistory).glyph,
+                    16.,
+                    palette.subtle,
+                ))
                 .child(
                     div()
                         .text_xs()

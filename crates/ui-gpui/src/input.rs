@@ -26,6 +26,7 @@ impl Launcher {
             self.close_actions(window, cx);
         }
         self.local.clipboard_type_open = false;
+        self.local.collection_notice = None;
         let token = self.engine.set_query(query);
         self.refresh_provider_results(token);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -33,6 +34,23 @@ impl Launcher {
         self.detail = None;
         self.update_emoji();
         self.update_feature_mode(cx);
+        self.warm_image_previews(cx);
+        if self.feature_search_input() == &self.collection_input
+            && let Some((kind, filter)) = crate::feature_mode::feature_prefix(query)
+        {
+            self.collection_input.update(cx, |input, cx| {
+                input.set_placeholder(
+                    if kind == crate::feature_mode::FeatureKind::Snippets {
+                        "Search snippets…"
+                    } else {
+                        "Search script commands…"
+                    },
+                    cx,
+                );
+                input.set_value(filter, window, cx);
+            });
+            self.focus_feature_search(window, cx);
+        }
         #[cfg(feature = "upstream-candidate")]
         {
             self.selection_announcement = None;
@@ -45,7 +63,11 @@ impl Launcher {
     /// The token must be the one returned by the mutation that invalidated the
     /// previous results, so a stale batch can never overwrite newer state.
     pub(crate) fn refresh_provider_results(&mut self, token: ansa_core::QueryToken) {
-        let limit = self.engine.catalog().len();
+        let limit = if self.engine.query().trim().is_empty() {
+            self.engine.catalog().len()
+        } else {
+            self.engine.catalog().len().max(32)
+        };
         let results = self
             .registry
             .search_with(self.engine.query(), self.engine.signals(), limit);
@@ -65,7 +87,22 @@ impl Launcher {
     }
 
     pub(crate) fn is_composing(&self, cx: &App) -> bool {
-        self.input.read(cx).is_composing() || self.action_input.read(cx).is_composing()
+        #[cfg(windows)]
+        if self.local.window_config.editor.is_some() {
+            return self
+                .form_inputs
+                .iter()
+                .any(|input| input.read(cx).is_composing());
+        }
+        self.input.read(cx).is_composing()
+            || self.action_input.read(cx).is_composing()
+            || (self.feature_search_input() == &self.collection_input
+                && self.collection_input.read(cx).is_composing())
+            || (self.form_open()
+                && self
+                    .form_inputs
+                    .iter()
+                    .any(|input| input.read(cx).is_composing()))
     }
 
     /// Recomputes the explicit emoji mode from the current query.

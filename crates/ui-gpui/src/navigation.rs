@@ -9,6 +9,9 @@ pub(crate) fn action_slug(id: ActionId) -> &'static str {
         ActionId::Primary => "primary",
         ActionId::CopyTarget => "copy-target",
         ActionId::ToggleFavorite => "toggle-favorite",
+        ActionId::ConfigureWindowCommand => "configure-window-command",
+        ActionId::DuplicateWindowCommand => "duplicate-window-command",
+        ActionId::WindowManagementSettings => "window-management-settings",
     }
 }
 
@@ -28,6 +31,12 @@ impl Launcher {
         if self.clipboard_menu_open() {
             self.clipboard_menu_navigate(delta);
             cx.notify();
+            return;
+        }
+        if self.move_placeholder(delta, cx) {
+            return;
+        }
+        if self.form_open() {
             return;
         }
         if self.feature_menu_open() {
@@ -92,6 +101,10 @@ impl Launcher {
 
     fn navigate_edge(&mut self, first: bool, cx: &mut Context<Self>) {
         if self.is_composing(cx) {
+            return;
+        }
+        if self.form_open() {
+            self.move_placeholder(if first { -10_000 } else { 10_000 }, cx);
             return;
         }
         if let Some(panel) = &mut self.panel {
@@ -192,13 +205,21 @@ impl Launcher {
         if self.is_composing(cx) || self.detail.is_some() || self.setup.is_some() {
             return;
         }
+        #[cfg(windows)]
+        if self.local.window_config.editor.is_some() {
+            return;
+        }
+        if self.form_open() {
+            self.toggle_placeholder_picker(window, cx);
+            return;
+        }
         if self.emoji_query.is_some() {
             self.status = "Emoji mode: use Up/Down and Enter to copy".into();
             cx.notify();
             return;
         }
         if self.local.mode.is_some() {
-            self.toggle_feature_menu();
+            self.toggle_feature_menu(window, cx);
             cx.notify();
             return;
         }
@@ -242,31 +263,58 @@ impl Launcher {
                 let Some(command) = self.engine.selected() else {
                     return;
                 };
-                let primary = match command.kind {
-                    CommandKind::Application { .. } => "Open application",
-                    CommandKind::Quicklink { .. } => "Open link",
-                    CommandKind::Builtin(_) => "Run command",
-                    CommandKind::Feature { .. } => "Run command",
-                };
+                let mut entries = Vec::new();
+                if let Some(primary) = result_presentation::command(command).primary {
+                    entries.push(entry(ActionId::Primary, primary, Some("Enter")));
+                }
+                if let Some(copy) = result_presentation::copy_action(command) {
+                    entries.push(entry(ActionId::CopyTarget, copy, Some("Ctrl+Shift+C")));
+                }
                 let pinned = self.engine.signals().is_favorite(&command.id);
+                entries.push(entry(
+                    ActionId::ToggleFavorite,
+                    if pinned {
+                        "Unpin command"
+                    } else {
+                        "Pin command"
+                    },
+                    None,
+                ));
+                #[cfg(windows)]
+                if command.id.namespace() == "window" {
+                    let id = command.id.local();
+                    let settings = &self.local.window_config.settings;
+                    if settings.operation(id).is_some() || settings.layouts.contains_key(id) {
+                        entries.push(entry(
+                            ActionId::ConfigureWindowCommand,
+                            "Configure Alias and Hotkey",
+                            None,
+                        ));
+                    }
+                    if settings.presets.contains_key(id)
+                        || matches!(
+                            settings.operation(id),
+                            Some(ansa_platform_api::window::management::Operation::Tile(_))
+                        )
+                    {
+                        entries.push(entry(
+                            ActionId::DuplicateWindowCommand,
+                            "Duplicate as Custom Command",
+                            None,
+                        ));
+                    }
+                    entries.push(entry(
+                        ActionId::WindowManagementSettings,
+                        "Window Management Settings",
+                        None,
+                    ));
+                }
                 (
                     PanelTarget::Command {
                         id: command.id.clone(),
                         token,
                     },
-                    vec![
-                        entry(ActionId::Primary, primary, Some("Enter")),
-                        entry(ActionId::CopyTarget, "Copy target", Some("Ctrl+Shift+C")),
-                        entry(
-                            ActionId::ToggleFavorite,
-                            if pinned {
-                                "Unpin command"
-                            } else {
-                                "Pin command"
-                            },
-                            None,
-                        ),
-                    ],
+                    entries,
                 )
             }
         };
@@ -307,8 +355,43 @@ impl Launcher {
         self.close_actions(window, cx);
         match action {
             ActionId::Primary => self.execute_primary(window, cx),
+            ActionId::ConfigureWindowCommand
+            | ActionId::DuplicateWindowCommand
+            | ActionId::WindowManagementSettings => {
+                #[cfg(windows)]
+                if let Some(id) = self
+                    .engine
+                    .selected()
+                    .map(|command| command.id.local().to_owned())
+                {
+                    match action {
+                        ActionId::ConfigureWindowCommand => {
+                            self.configure_window_command(id, window, cx)
+                        }
+                        ActionId::DuplicateWindowCommand => {
+                            self.duplicate_window_command(&id, window, cx)
+                        }
+                        ActionId::WindowManagementSettings => self.open_window_editor(
+                            crate::window_editor::EditorKind::Settings,
+                            window,
+                            cx,
+                        ),
+                        _ => unreachable!(),
+                    }
+                }
+            }
             ActionId::CopyTarget => self.copy_target(window, cx),
             ActionId::ToggleFavorite => {
+                #[cfg(windows)]
+                if let Some(id) = self
+                    .engine
+                    .selected()
+                    .filter(|command| command.id.namespace() == "window")
+                    .map(|command| command.id.local().to_owned())
+                {
+                    self.toggle_window_favorite(&id, cx);
+                    return;
+                }
                 if let Some(command) = self.engine.selected() {
                     let id = command.id.clone();
                     let pinned = !self.engine.signals().is_favorite(&id);
@@ -330,8 +413,24 @@ impl Launcher {
         if self.is_composing(cx) {
             return;
         }
+        #[cfg(windows)]
+        if self.window_editor_tab(forward, window, cx) {
+            return;
+        }
         if self.form_open() {
+            if self.move_placeholder(if forward { 1 } else { -1 }, cx) {
+                return;
+            }
             self.form_move_focus(forward, window, cx);
+            return;
+        }
+        if self.feature_menu_open() {
+            self.feature_menu_navigate(if forward { 1 } else { -1 });
+            cx.notify();
+            return;
+        }
+        if self.feature_search_input() == &self.collection_input {
+            self.toggle_actions(window, cx);
             return;
         }
         if self.setup.is_some() {
@@ -355,10 +454,23 @@ impl Launcher {
         if self.is_composing(cx) {
             return;
         }
+        #[cfg(windows)]
+        if self.close_window_editor(window, cx) {
+            return;
+        }
         if self.panel.is_some() {
             self.close_actions(window, cx);
+        } else if self
+            .local
+            .form
+            .as_ref()
+            .is_some_and(|form| form.placeholder.is_some())
+        {
+            self.toggle_placeholder_picker(window, cx);
+        } else if self.form_open() {
+            self.cancel_collection_editor(window, cx);
         } else if self.close_feature_overlays(window, cx) || self.close_clipboard_overlays() {
-            compat::focus(window, &self.input.focus_handle(cx), cx);
+            self.focus_feature_search(window, cx);
         } else if self.local.mode.is_some() {
             self.input.update(cx, |input, cx| input.clear(window, cx));
             compat::focus(window, &self.input.focus_handle(cx), cx);

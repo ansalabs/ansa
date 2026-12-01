@@ -16,7 +16,7 @@ use ansa_onboarding::{
     LaunchOutcome as OnboardingLaunchOutcome, LaunchProbe, Onboarding, OnboardingStatus,
     ProbeOutcome, Shortcut, ShortcutProbe, Step,
 };
-use ansa_platform_api::{AppEntry, LaunchOutcome, Platform};
+use ansa_platform_api::{AppEntry, LaunchOutcome};
 use ansa_storage::{LaunchMode, SettingKey, SettingValue, Theme as StoredTheme};
 
 /// Environment variable that overrides the per-user data directory.
@@ -91,14 +91,13 @@ fn platform_data_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
 }
 
 fn builtin(id: &str, title: &str, subtitle: &str, kind: BuiltinCommand) -> Command {
-    Command {
-        id: CommandId::new(id).expect("static command ID"),
-        title: title.into(),
-        subtitle: Some(subtitle.into()),
-        keywords: vec!["ansa".into()],
-        alias: None,
-        kind: CommandKind::Builtin(kind),
-    }
+    Command::new(
+        CommandId::new(id).expect("static command ID"),
+        title,
+        CommandKind::Builtin(kind),
+    )
+    .with_subtitle(subtitle)
+    .with_keywords(["ansa"])
 }
 
 /// The desktop-only setup entry point.
@@ -113,6 +112,7 @@ pub fn setup_command() -> Command {
         "First-run setup, shortcut check and a real launch test",
         BuiltinCommand::Settings,
     )
+    .with_search_role(ansa_domain::SearchRole::Setup)
 }
 
 /// Built-in commands shown before or instead of a composed catalog.
@@ -129,7 +129,8 @@ pub fn builtin_commands() -> Vec<Command> {
             "Integration Status",
             "See what this alpha build supports",
             BuiltinCommand::Settings,
-        ),
+        )
+        .with_alias("settings"),
         builtin(
             "ansa:about",
             "About Ansa",
@@ -151,16 +152,8 @@ fn app_commands(apps: &[AppEntry]) -> Vec<Command> {
                     "Unavailable application"
                 };
                 format!("{kind} · {reason} · refresh required")
-            } else if app.packaged {
-                "Packaged application · Windows".to_owned()
             } else {
-                match Platform::current() {
-                    Platform::Windows => "Application · Windows Start Menu",
-                    Platform::MacOs => "Application · macOS",
-                    Platform::Linux => "Application · Linux desktop entry",
-                    Platform::Other => "Application",
-                }
-                .to_owned()
+                String::new()
             };
             let mut keywords = vec!["application".to_owned(), "app".to_owned()];
             if app.packaged {

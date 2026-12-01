@@ -9,6 +9,7 @@ use crate::*;
 pub(crate) struct Launcher {
     pub(crate) input: Entity<TextInput>,
     pub(crate) action_input: Entity<TextInput>,
+    pub(crate) collection_input: Entity<TextInput>,
     pub(crate) form_inputs: Vec<Entity<TextInput>>,
     pub(crate) _form_subscriptions: Vec<Subscription>,
     pub(crate) panel: Option<ActionPanel>,
@@ -18,6 +19,10 @@ pub(crate) struct Launcher {
     /// provider is kept in lock-step with [`Launcher::engine`].
     pub(crate) registry: ansa_alpha::FeatureRegistry,
     pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) collection_scroll: gpui::ScrollHandle,
+    pub(crate) collection_hover: Option<collection_surface::HoverTarget>,
+    pub(crate) editor_scroll: gpui::ScrollHandle,
+    pub(crate) script_output_scroll: gpui::ScrollHandle,
     pub(crate) status: String,
     #[cfg(feature = "upstream-candidate")]
     pub(crate) selection_announcement: Option<String>,
@@ -72,6 +77,7 @@ pub(crate) struct Launcher {
     pub(crate) local: crate::feature_mode::LocalFeatures,
     pub(crate) _input_subscription: Subscription,
     pub(crate) _action_subscription: Subscription,
+    _collection_subscription: Subscription,
     pub(crate) _rejection_subscriptions: Vec<Subscription>,
 }
 
@@ -126,20 +132,32 @@ impl Launcher {
             input.set_typography(13., 20., cx);
             input
         });
+        let collection_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx);
+            input.set_typography(14., 24., cx);
+            input
+        });
         let theme = Palette::new(light).input_theme();
+        let collection_theme = Palette::collection(light).collection_input_theme();
         input.update(cx, |input, cx| input.set_theme(theme, cx));
         action_input.update(cx, |input, cx| input.set_theme(theme, cx));
-        let form_inputs: Vec<Entity<TextInput>> = (0..6)
-            .map(|_| {
+        collection_input.update(cx, |input, cx| input.set_theme(collection_theme, cx));
+        let form_inputs: Vec<Entity<TextInput>> = (0..7)
+            .map(|index| {
                 cx.new(|cx| {
                     let mut input = TextInput::new(cx);
                     input.set_typography(13., 20., cx);
+                    if index == 3 {
+                        // Covers a complete script argument vector after quoting,
+                        // as well as the maximum stored snippet body.
+                        input.set_scalar_limit(2 * 32 * 1024 + 3 * ansa_scripts::MAX_ARGS);
+                    }
                     input
                 })
             })
             .collect();
         for form_input in &form_inputs {
-            form_input.update(cx, |input, cx| input.set_theme(theme, cx));
+            form_input.update(cx, |input, cx| input.set_theme(collection_theme, cx));
         }
         let form_subscriptions = form_inputs
             .iter()
@@ -187,10 +205,17 @@ impl Launcher {
         let action_subscription = cx.subscribe(&action_input, |this, _, event: &Changed, cx| {
             if let Some(panel) = &mut this.panel {
                 panel.set_query(&event.0);
+            } else if this.feature_menu_open() {
+                this.filter_feature_actions(&event.0);
             }
             cx.notify();
         });
-        let rejection_subscriptions = [&input, &action_input]
+        let collection_subscription =
+            cx.subscribe(&collection_input, |this, _, event: &Changed, cx| {
+                this.filter_collection(&event.0);
+                cx.notify();
+            });
+        let rejection_subscriptions = [&input, &action_input, &collection_input]
             .into_iter()
             .map(|input| {
                 cx.subscribe(input, |this, _, event: &EditRejected, cx| {
@@ -218,12 +243,17 @@ impl Launcher {
         Self {
             input,
             action_input,
+            collection_input,
             form_inputs,
             _form_subscriptions: form_subscriptions,
             panel: None,
             actions_focus: cx.focus_handle(),
             engine,
             registry,
+            collection_scroll: gpui::ScrollHandle::new(),
+            collection_hover: None,
+            editor_scroll: gpui::ScrollHandle::new(),
+            script_output_scroll: gpui::ScrollHandle::new(),
             status,
             #[cfg(feature = "upstream-candidate")]
             selection_announcement: None,
@@ -278,6 +308,7 @@ impl Launcher {
             local: crate::feature_mode::LocalFeatures::default(),
             _input_subscription: subscription,
             _action_subscription: action_subscription,
+            _collection_subscription: collection_subscription,
             _rejection_subscriptions: rejection_subscriptions,
         }
     }
@@ -368,6 +399,14 @@ impl Launcher {
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.action_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
+        self.collection_input.update(cx, |input, cx| {
+            input.set_theme(Palette::collection(self.light).collection_input_theme(), cx)
+        });
+        for input in &self.form_inputs {
+            input.update(cx, |input, cx| {
+                input.set_theme(Palette::collection(self.light).collection_input_theme(), cx)
+            });
+        }
         cx.notify();
     }
 }
@@ -821,7 +860,11 @@ impl Launcher {
                     return;
                 }
                 this.driver = driver;
+                #[cfg(windows)]
+                this.load_window_settings(cx);
                 this.ensure_local_services();
+                this.refresh_snippet_mode();
+                this.refresh_script_mode();
                 this.refresh_windows();
                 this.rebuild_feature_providers();
                 let icon_sources = _retained_entries
@@ -1018,7 +1061,18 @@ impl Render for Launcher {
                 }
             }
         }
-        let palette = Palette::new(self.light);
+        let collection = matches!(
+            self.local.mode,
+            Some(
+                crate::feature_mode::FeatureMode::Snippets(_)
+                    | crate::feature_mode::FeatureMode::Scripts(_)
+            )
+        );
+        let palette = if collection {
+            Palette::collection(self.light)
+        } else {
+            Palette::new(self.light)
+        };
         let theme = palette.theme;
         let route = route_query(self.engine.query());
         let is_calculator = matches!(route, QueryRoute::Calculator(_));
@@ -1045,14 +1099,12 @@ impl Render for Launcher {
         let feature_hint = feature.map_or("", |mode| mode.kind().hint());
         let feature_primary = feature.map_or("", |mode| mode.kind().primary_label());
         let feature_rows = feature
+            .filter(|mode| matches!(mode, crate::feature_mode::FeatureMode::Windows(_)))
             .map(crate::feature_mode::FeatureMode::rows)
             .unwrap_or_default();
         let feature_count = feature_rows.len();
         let feature_status = feature
             .map(crate::feature_mode::FeatureMode::status)
-            .unwrap_or_default();
-        let feature_console = feature
-            .map(crate::feature_mode::FeatureMode::console)
             .unwrap_or_default();
         let setup_view = self
             .setup
@@ -1105,9 +1157,26 @@ impl Render for Launcher {
         let native_notice = self.native_host.hotkey_notice();
         #[cfg(not(windows))]
         let hotkey_notice = native_notice.as_deref();
-        let status_text = match hotkey_notice {
-            Some(notice) => format!("{notice} · {}", self.status),
-            None => self.status.clone(),
+        let root_context = if matches!(feature, Some(crate::feature_mode::FeatureMode::Windows(_)))
+        {
+            &feature_status
+        } else if !is_feature
+            && !is_emoji
+            && !is_calculator
+            && self.detail.is_none()
+            && self.setup.is_none()
+        {
+            if self.engine.query().is_empty() {
+                "Applications & Commands"
+            } else {
+                "Search"
+            }
+        } else {
+            &self.status
+        };
+        let status_text = match hotkey_notice.filter(|_| self.engine.query().is_empty()) {
+            Some(notice) => format!("{notice} · {root_context}"),
+            None => root_context.to_owned(),
         };
         #[cfg(feature = "upstream-candidate")]
         let status_text = self.selection_announcement.clone().unwrap_or(status_text);
@@ -1126,15 +1195,42 @@ impl Render for Launcher {
         let status_node = status_content;
         let back = self.detail.is_some() || self.setup.is_some();
         let show_back = back || self.panel.is_some() || is_calculator || is_emoji || is_feature;
-        let input_focused = self.input.focus_handle(cx).is_focused(window);
+        let search_input = self.feature_search_input();
+        let input_focused = search_input.focus_handle(cx).is_focused(window);
+        let collection_form = self
+            .local
+            .form
+            .as_ref()
+            .filter(|_| is_snippets || is_scripts);
+        #[cfg(windows)]
+        let show_actions = self.local.window_config.editor.is_none();
+        #[cfg(not(windows))]
+        let show_actions = true;
+        #[cfg(windows)]
+        let window_menu_primary = self.local.window_menu.as_ref().map(|menu| {
+            self.window_menu_items()
+                .into_iter()
+                .nth(menu.selected)
+                .map(|(label, _)| label)
+        });
+        #[cfg(not(windows))]
+        let window_menu_primary: Option<Option<String>> = None;
         let show_hotkey = !show_back
             && self.engine.query().is_empty()
             && self.hotkey_registered()
             && window.viewport_size().width >= px(640.);
         let search_back = icon_control("search-back", Icon::Back, palette.subtle, palette)
             .on_click(cx.listener(move |this, _, window, cx| {
+                #[cfg(windows)]
+                if this.close_window_editor(window, cx) {
+                    return;
+                }
                 if this.form_open() {
+                    this.cancel_collection_editor(window, cx);
+                } else if this.feature_menu_open() {
                     this.close_feature_overlays(window, cx);
+                    this.focus_feature_search(window, cx);
+                    cx.notify();
                 } else if (is_calculator || is_emoji || is_feature) && this.panel.is_none() && !back
                 {
                     if !this.is_composing(cx) {
@@ -1155,12 +1251,16 @@ impl Render for Launcher {
                 .then(|| panel.selected())
                 .flatten()
                 .map(|entry| entry.title.clone())
+        } else if let Some(primary) = window_menu_primary {
+            primary
         } else if is_feature {
             let scripts_running = matches!(
                 feature,
                 Some(crate::feature_mode::FeatureMode::Scripts(mode)) if mode.is_running()
             );
-            let label = if self.form_open() {
+            let label = if matches!(feature, Some(crate::feature_mode::FeatureMode::Windows(_))) {
+                self.window_action_label().unwrap_or("")
+            } else if self.form_open() {
                 "Save"
             } else if scripts_running {
                 "Cancel"
@@ -1173,11 +1273,10 @@ impl Render for Launcher {
         } else if is_calculator {
             calculation.as_ref().map(|_| "Copy Answer".into())
         } else {
-            self.engine.selected().map(|command| match command.kind {
-                CommandKind::Builtin(BuiltinCommand::RefreshApplications) => "Run".into(),
-                CommandKind::Feature { .. } => "Run".into(),
-                _ => "Open".into(),
-            })
+            self.engine
+                .selected()
+                .and_then(|command| result_presentation::command(command).primary)
+                .map(str::to_owned)
         };
         let primary_button = primary.map(|label| {
             let button = control("launcher-primary", palette)
@@ -1290,7 +1389,7 @@ impl Render for Launcher {
             .flex()
             .flex_col()
             // No layout gutter: the native compositor owns the external shadow.
-            .bg(theme.window_background(self.glass))
+            .bg(theme.window_background(self.glass && !collection))
             .rounded(px(visual::CORNER_RADIUS))
             .overflow_hidden()
             .border_1()
@@ -1306,6 +1405,16 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &First, _, cx| this.navigate_first(cx)))
             .on_action(cx.listener(|this, _: &Last, _, cx| this.navigate_last(cx)))
             .on_action(cx.listener(|this, _: &Execute, window, cx| this.execute(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveCollection, window, cx| this.save_form(window, cx)))
+            .on_action(cx.listener(|this, _: &BrowsePath, window, cx| {
+                for index in [2, 4] {
+                    if this.form_inputs[index].focus_handle(cx).is_focused(window) {
+                        this.pick_script_path(index, window, cx);
+                        break;
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RemoveTag, window, cx| this.remove_editor_tag(None, window, cx)))
             .on_action(cx.listener(|this, _: &CopyTarget, window, cx| {
                 if this.panel.is_some() { this.execute_panel(Some(ActionId::CopyTarget), window, cx); }
                 else { this.copy_target(window, cx); }
@@ -1325,20 +1434,26 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.on_escape(window, cx);
             }))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_editor_exit(true, window, cx)))
             .child(
                 div()
-                    .h(px(58.))
+                    .h(px(if collection { 52. } else { 58. }))
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(14.))
                     .px(px(16.))
                     .border_b_1()
-                    .border_color(if input_focused { theme.accent.opacity(0.45) } else { palette.line })
+                    .border_color(if input_focused && !collection { theme.accent.opacity(0.45) } else { palette.line })
+                    .when(collection, |el| el.bg(palette.footer).px_5().gap_3())
                     .when(show_back, |el| el.child(search_back))
                     .when(!show_back, |el| el.child(icon(Icon::Search, 18., palette.subtle)))
-                    .child(div().flex_1().min_w_0().when(is_calculator, |el| el.font_family(visual::MONO)).child(self.input.clone()))
+                    .when_else(collection_form.is_some(), |el| {
+                        el.child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(collection_form.map_or("", |form| form.title())))
+                    }, |el| {
+                        el.child(div().flex_1().min_w_0().when(is_calculator, |el| el.font_family(visual::MONO)).child(search_input.clone()))
+                    })
                     .when(is_clipboard, |el| {
                         el.child(clipboard_surface::header_dropdown(self, palette, cx))
                     })
@@ -1385,7 +1500,7 @@ impl Render for Launcher {
                     }),
             ))
             .when(
-                self.setup.is_none()
+                !collection && self.setup.is_none()
                     && (!self.catalog_skipped.is_empty() || self.catalog_warning.is_some()),
                 |el| {
                     let text = match (
@@ -1413,6 +1528,7 @@ impl Render for Launcher {
                     .flex_1()
                     .min_h_0()
                     .relative()
+                    .when(collection, |el| el.flex().flex_col())
                     .when_some(setup_view, |el, view| {
                         let actions = setup_controls.iter().fold(
                             div().flex().flex_wrap().gap_2().pt_2(),
@@ -1592,13 +1708,32 @@ impl Render for Launcher {
                     .when(is_clipboard, |el| {
                         el.child(clipboard_surface::body(self, palette, window, cx))
                     })
-                    .when(is_snippets, |el| {
-                        el.child(snippet_surface::body(self, palette, window, cx))
+                    .when(collection_form.is_some(), |el| {
+                        el.child(collection_editor::render(self, window, palette, cx))
                     })
-                    .when(is_scripts, |el| {
-                        el.child(script_surface::body(self, palette, window, cx))
+                    .when(is_snippets && collection_form.is_none(), |el| {
+                        el.child(snippet_surface::body(self, palette, cx))
+                    })
+                    .when(is_scripts && collection_form.is_none(), |el| {
+                        el.child(script_surface::body(self, palette, cx))
+                    })
+                    .when_some(self.local.collection_notice.as_ref().filter(|_| collection_form.is_none()), |el, notice| {
+                        el.child(div().absolute().left(px(16.)).bottom(px(12.)).max_w(px(380.))
+                            .rounded(px(7.)).border_1().border_color(palette.line)
+                            .bg(palette.footer).px_3().py_2().text_xs().text_color(palette.subtle)
+                            .child(notice.clone()))
                     })
                     .when(is_feature && !is_clipboard && !is_snippets && !is_scripts, |el| {
+                        #[cfg(windows)]
+                        if let Some(crate::feature_mode::FeatureMode::Windows(mode)) = feature {
+                            if let Some(editor) = &self.local.window_config.editor {
+                                return el.child(crate::window_editor::render(self, editor, palette, window, cx));
+                            }
+                            return el.child(crate::window_surface::body(self, mode, palette, window, cx))
+                                .when_some(self.local.window_menu.as_ref(), |el, menu| {
+                                    el.child(crate::window_surface::panel(self, menu, palette, cx))
+                                });
+                        }
                         let theme = Palette::new(self.light).theme;
                         let list = div()
                             .id("feature-list")
@@ -1630,8 +1765,9 @@ impl Render for Launcher {
                                             mode.select_index(index);
                                         }
                                         this.feature_activate(window, cx);
-                                    }))
-                                    .child(
+                                     }))
+                                    .child(visual::tile(result_presentation::feature(ansa_domain::SearchRole::OpenWindow).glyph, 30., palette))
+                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
@@ -1653,28 +1789,6 @@ impl Render for Launcher {
                                             .child(row.trailing.clone()),
                                     )
                             }));
-                        let console = (!feature_console.is_empty()).then(|| {
-                            div()
-                                .id("feature-console")
-                                .max_h(px(132.))
-                                .flex_none()
-                                .overflow_y_scroll()
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .px_4()
-                                .py_2()
-                                .children(feature_console.iter().map(|(error, line)| {
-                                    div()
-                                        .text_xs()
-                                        .font_family(visual::MONO)
-                                        .text_color(if *error {
-                                            theme.danger
-                                        } else {
-                                            theme.muted_text
-                                        })
-                                        .child(line.clone())
-                                }))
-                        });
                         let empty = feature_rows.is_empty().then(|| {
                             empty_state(Icon::Empty, "Nothing here yet", feature_hint, palette)
                         });
@@ -1684,8 +1798,7 @@ impl Render for Launcher {
                                 .flex()
                                 .flex_col()
                                 .when_some(empty, |el, node| el.child(node))
-                                .when(!feature_rows.is_empty(), |el| el.child(list))
-                                .when_some(console, |el, node| el.child(node)),
+                                .when(!feature_rows.is_empty(), |el| el.child(list)),
                         )
                     })
                     .when(
@@ -1896,7 +2009,7 @@ impl Render for Launcher {
                                 .child(theme_button)
                                 .child(appearance_button)
                                 .children(primary_button)
-                                .child(actions_button),
+                                .when(show_actions, |el| el.child(actions_button)),
                         ),
                 )
             })
@@ -1981,6 +2094,9 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
             KeyBinding::new("ctrl-n", Next, Some("Launcher")),
             KeyBinding::new("ctrl-p", Previous, Some("Launcher")),
             KeyBinding::new("enter", Execute, Some("Launcher")),
+            KeyBinding::new("ctrl-enter", SaveCollection, Some("CollectionEditor")),
+            KeyBinding::new("ctrl-o", BrowsePath, Some("ScriptPath")),
+            KeyBinding::new("ctrl-backspace", RemoveTag, Some("SnippetTags")),
             KeyBinding::new("ctrl-k", Actions, Some("Launcher")),
             KeyBinding::new("ctrl-shift-g", ToggleGlass, Some("Launcher")),
             KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("Launcher")),
@@ -2116,8 +2232,18 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
                             }
                             this.visible = true;
                             this.engine.begin_invocation();
+                            if let Some(notice) = this.local.window_notice.take().or_else(|| this.local.window_config.take_hotkey_feedback()) {
+                                this.notify_collection(notice, cx);
+                            }
                             window.activate_window();
-                            compat::focus(window, &this.input.focus_handle(cx), cx);
+                            if let Some(form) = this.local.form.as_ref() {
+                                compat::focus(window, &this.form_inputs[form.focus].focus_handle(cx), cx);
+                            } else {
+                                this.focus_feature_search(window, cx);
+                            }
+                            if this.local.window_config.editor.is_some() {
+                                compat::focus(window, &this.form_inputs[0].focus_handle(cx), cx);
+                            }
                             cx.notify();
                         }
                     }).is_err() { break; }

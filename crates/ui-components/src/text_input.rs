@@ -34,6 +34,7 @@
 //! crates.io pin has no accessibility API, and this feature must not be enabled
 //! against it.
 
+mod document;
 mod model;
 
 #[cfg(feature = "upstream-candidate")]
@@ -76,6 +77,11 @@ actions!(
         Paste,
         Cut,
         Copy,
+        LineBreak,
+        LineUp,
+        LineDown,
+        SelectLineUp,
+        SelectLineDown,
     ]
 );
 
@@ -87,10 +93,11 @@ pub const DEFAULT_PLACEHOLDER: &str = "Search applications, commands, or calcula
 
 /// Text size shared by painting and accessibility geometry.
 const TEXT_SIZE: f32 = 20.0;
+const DOCUMENT_KEY_CONTEXT: &str = "MultilineTextInput";
 
 /// Emitted after the field's text changes.
 ///
-/// The payload is the complete current text, already sanitized to one line.
+/// The payload is the complete current text.
 /// Composition updates also emit so a live search can track IME input; use
 /// [`TextInput::is_composing`] to defer work that should wait for commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +122,7 @@ impl EditRejected {
     }
 }
 
-/// A themed, single-line text input entity.
+/// A themed text input entity. Inputs are single-line unless configured as a document.
 pub struct TextInput {
     focus_handle: FocusHandle,
     field_id: ElementId,
@@ -126,7 +133,9 @@ pub struct TextInput {
     line_height: f32,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    scroll_x: Pixels,
     is_selecting: bool,
+    document: document::Document,
     #[cfg(feature = "upstream-candidate")]
     accessibility_label: SharedString,
     #[cfg(feature = "upstream-candidate")]
@@ -146,7 +155,9 @@ impl TextInput {
             line_height: 32.,
             last_layout: None,
             last_bounds: None,
+            scroll_x: px(0.),
             is_selecting: false,
+            document: document::Document::default(),
             #[cfg(feature = "upstream-candidate")]
             accessibility_label: DEFAULT_ACCESSIBILITY_LABEL.into(),
             #[cfg(feature = "upstream-candidate")]
@@ -175,6 +186,23 @@ impl TextInput {
         self.line_height = line_height;
         self.last_layout = None;
         cx.notify();
+    }
+
+    /// Configure the number of visible lines. More than one enables newline editing.
+    pub fn set_visible_lines(&mut self, lines: usize, cx: &mut Context<Self>) {
+        self.document.set_rows(lines);
+        cx.notify();
+    }
+
+    /// Let a multiline field fill the explicit height of its editor surface.
+    pub fn set_fill_height(&mut self, fill: bool, cx: &mut Context<Self>) {
+        self.document.fill = fill;
+        cx.notify();
+    }
+
+    /// Override the default search-field limit for an editor field.
+    pub fn set_scalar_limit(&mut self, limit: usize) {
+        self.model.set_scalar_limit(limit);
     }
 
     /// Whether an IME composition is currently marked.
@@ -376,14 +404,16 @@ impl TextInput {
     /// Emits [`Changed`] when the value differs. Undo history is discarded so a
     /// preloaded field cannot be undone back into another record's text.
     pub fn set_value(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.content() == value {
-            return;
-        }
+        let changed = self.model.content() != value;
         self.model.set_content(value);
+        self.document.reset();
+        self.scroll_x = px(0.);
         self.last_layout = None;
         self.last_bounds = None;
         self.is_selecting = false;
-        cx.emit(Changed(self.model.content().to_owned()));
+        if changed {
+            cx.emit(Changed(self.model.content().to_owned()));
+        }
         cx.notify();
         window.invalidate_character_coordinates();
     }
@@ -397,6 +427,8 @@ impl TextInput {
     /// programmatic edit.
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_content = self.model.clear();
+        self.document.reset();
+        self.scroll_x = px(0.);
         self.last_layout = None;
         self.last_bounds = None;
         self.is_selecting = false;
@@ -454,11 +486,32 @@ impl TextInput {
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
+        let start = if self.document.multiline() {
+            self.model.content()[..self.model.cursor_offset()]
+                .rfind('\n')
+                .map_or(0, |index| index + 1)
+        } else {
+            0
+        };
+        self.move_to(start, cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.model.content().len(), cx);
+        let text = self.model.content();
+        let end = if self.document.multiline() {
+            let cursor = self.model.cursor_offset();
+            text[cursor..].find('\n').map_or(text.len(), |index| {
+                let end = cursor + index;
+                if text[..end].ends_with('\r') {
+                    end - 1
+                } else {
+                    end
+                }
+            })
+        } else {
+            text.len()
+        };
+        self.move_to(end, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -521,8 +574,7 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = single_line(&text);
-            self.replace_text_in_range(None, text.as_ref(), window, cx);
+            self.replace_text_in_range(None, &text, window, cx);
         }
     }
 
@@ -559,6 +611,13 @@ impl TextInput {
         if self.model.is_empty() {
             return 0;
         }
+        if self.document.multiline() {
+            return self
+                .document
+                .index_at(position)
+                .unwrap_or_default()
+                .min(self.model.content().len());
+        }
 
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
@@ -570,7 +629,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.model.content().len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
     }
 
     /// Emit the single content-change event and wake observers.
@@ -684,7 +743,11 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new_text = single_line(new_text);
+        let new_text = if self.document.multiline() {
+            Cow::Borrowed(new_text)
+        } else {
+            single_line(new_text)
+        };
         match self.model.replace_text(range_utf16, new_text.as_ref()) {
             Ok(changed) => self.after_text_change(changed, cx),
             Err(rejection) => self.reject_edit(rejection, cx),
@@ -699,7 +762,11 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new_text = single_line(new_text);
+        let new_text = if self.document.multiline() {
+            Cow::Borrowed(new_text)
+        } else {
+            single_line(new_text)
+        };
         match self.model.replace_and_mark_text(
             range_utf16,
             new_text.as_ref(),
@@ -717,15 +784,18 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let last_layout = self.last_layout.as_ref()?;
         let range = self.model.range_from_utf16(&range_utf16);
+        if self.document.multiline() {
+            return self.document.bounds_at(range);
+        }
+        let last_layout = self.last_layout.as_ref()?;
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.left() + last_layout.x_for_index(range.start) - self.scroll_x,
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.left() + last_layout.x_for_index(range.end) - self.scroll_x,
                 bounds.bottom(),
             ),
         ))
@@ -740,10 +810,16 @@ impl EntityInputHandler for TextInput {
         if self.model.is_empty() {
             return Some(0);
         }
+        if self.document.multiline() {
+            return self
+                .document
+                .index_at(point)
+                .map(|index| self.model.offset_to_utf16(index));
+        }
 
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
+        let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x)?;
         Some(self.model.offset_to_utf16(utf8_index))
     }
 }
@@ -756,6 +832,7 @@ struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
+    scroll_x: Pixels,
 }
 
 #[cfg(not(feature = "upstream-candidate"))]
@@ -856,12 +933,17 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
+        let scroll_x = input
+            .scroll_x
+            .min(cursor_pos)
+            .max(cursor_pos - (bounds.size.width - px(4.)).max(px(0.)));
+        let left = bounds.left() - scroll_x;
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
+                        point(left + cursor_pos, bounds.top()),
                         size(px(2.0), bounds.bottom() - bounds.top()),
                     ),
                     theme.accent,
@@ -871,14 +953,8 @@ impl Element for TextElement {
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
+                        point(left + line.x_for_index(selected_range.start), bounds.top()),
+                        point(left + line.x_for_index(selected_range.end), bounds.bottom()),
                     ),
                     theme.selection,
                 )),
@@ -890,6 +966,7 @@ impl Element for TextElement {
             line: Some(line),
             cursor,
             selection,
+            scroll_x,
         }
     }
 
@@ -918,11 +995,12 @@ impl Element for TextElement {
             .line
             .take()
             .expect("shaped line is always prepared");
+        let origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
         #[cfg(not(feature = "upstream-candidate"))]
-        let painted = line.paint(bounds.origin, window.line_height(), window, cx);
+        let painted = line.paint(origin, window.line_height(), window, cx);
         #[cfg(feature = "upstream-candidate")]
         let painted = line.paint(
-            bounds.origin,
+            origin,
             window.line_height(),
             gpui::TextAlign::Left,
             None,
@@ -940,6 +1018,7 @@ impl Element for TextElement {
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.scroll_x = prepaint.scroll_x;
         });
     }
 }
@@ -949,7 +1028,7 @@ impl Render for TextInput {
         #[cfg(feature = "upstream-candidate")]
         let a11y_snapshot = {
             let (anchor, focus) = self.model.selection_anchor_focus();
-            let layout = if _window.is_a11y_active() {
+            let layout = if _window.is_a11y_active() && !self.document.multiline() {
                 self.a11y_layout(_window, self.model.content())
             } else {
                 None
@@ -986,7 +1065,11 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .h(px(self.line_height))
+            .when_else(
+                self.document.fill,
+                |el| el.h_full(),
+                |el| el.h(px(self.line_height * self.document.rows() as f32)),
+            )
             .line_height(px(self.line_height))
             .text_size(px(self.text_size))
             .text_color(self.theme.text)
@@ -1055,7 +1138,18 @@ impl Render for TextInput {
                 )
         };
 
-        root.child(TextElement { input: cx.entity() })
+        if self.document.multiline() {
+            root.key_context("TextInput MultilineTextInput")
+                .on_action(cx.listener(Self::insert_line_break))
+                .on_action(cx.listener(Self::move_up))
+                .on_action(cx.listener(Self::move_down))
+                .on_action(cx.listener(Self::select_up))
+                .on_action(cx.listener(Self::select_down))
+                .on_scroll_wheel(cx.listener(Self::scroll_document))
+                .child(document::DocumentElement(cx.entity()))
+        } else {
+            root.child(TextElement { input: cx.entity() })
+        }
     }
 }
 
@@ -1111,6 +1205,11 @@ pub fn install_keybindings(cx: &mut App) {
         KeyBinding::new(CUT, Cut, Some(KEY_CONTEXT)),
         KeyBinding::new("home", Home, Some(KEY_CONTEXT)),
         KeyBinding::new("end", End, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", LineBreak, Some(DOCUMENT_KEY_CONTEXT)),
+        KeyBinding::new("up", LineUp, Some(DOCUMENT_KEY_CONTEXT)),
+        KeyBinding::new("down", LineDown, Some(DOCUMENT_KEY_CONTEXT)),
+        KeyBinding::new("shift-up", SelectLineUp, Some(DOCUMENT_KEY_CONTEXT)),
+        KeyBinding::new("shift-down", SelectLineDown, Some(DOCUMENT_KEY_CONTEXT)),
     ];
 
     #[cfg(target_os = "macos")]

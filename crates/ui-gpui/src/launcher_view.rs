@@ -2,24 +2,6 @@ use super::*;
 use gpui::{Div, FontWeight, Hsla, SharedString, Stateful, div};
 use visual::{Icon, Palette, SANS, command_tile, icon, keys, tile};
 
-pub(crate) fn command_icon(kind: &CommandKind) -> Icon {
-    match kind {
-        CommandKind::Application { .. } => Icon::App,
-        CommandKind::Quicklink { .. } => Icon::Link,
-        CommandKind::Builtin(BuiltinCommand::Settings) => Icon::Settings,
-        CommandKind::Builtin(BuiltinCommand::RefreshApplications) => Icon::Refresh,
-        CommandKind::Builtin(BuiltinCommand::About) => Icon::Info,
-        CommandKind::Feature { .. } => Icon::App,
-    }
-}
-
-pub(crate) fn command_kind(kind: &CommandKind) -> &'static str {
-    match kind {
-        CommandKind::Builtin(_) => "Command",
-        _ => kind.label(),
-    }
-}
-
 pub(super) fn control(id: &'static str, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -81,27 +63,61 @@ pub(super) fn empty_state(
 }
 
 impl Launcher {
-    pub(super) fn panel_target<'a>(
-        &'a self,
-        panel: &'a ActionPanel,
-    ) -> (Icon, &'a str, Option<&'a str>) {
-        match panel.target() {
-            PanelTarget::Calculator { expression, .. } => {
-                (Icon::Calculator, expression.as_str(), None)
-            }
-            PanelTarget::Command { id, .. } => self
-                .engine
-                .catalog()
-                .iter()
-                .find(|command| &command.id == id)
-                .map_or((Icon::Warning, "Command unavailable", None), |command| {
-                    (
-                        command_icon(&command.kind),
-                        command.title.as_str(),
-                        self.icon_sources.get(&command.id).map(String::as_str),
-                    )
-                }),
+    pub(crate) fn result_artwork(
+        &self,
+        command: &Command,
+        size: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        #[cfg(windows)]
+        if command.search_role == ansa_domain::SearchRole::WindowManagement
+            && let Some(region) = self
+                .local
+                .window_config
+                .settings
+                .operation(command.id.local())
+                .and_then(|operation| operation.preview())
+        {
+            return crate::visual::window_layout_tile(region, size, palette);
         }
+        #[cfg(windows)]
+        if command.search_role == ansa_domain::SearchRole::WindowManagement
+            && let Some(region) = self
+                .local
+                .window_config
+                .settings
+                .presets
+                .get(command.id.local())
+                .and_then(|preset| {
+                    ansa_platform_api::window::management::Region::from_edges(preset.edges)
+                })
+        {
+            return crate::visual::window_layout_tile(region, size, palette);
+        }
+        if let Some(image) = self.search_result_thumbnail(command) {
+            return div()
+                .size(px(size))
+                .flex_none()
+                .rounded(px(6.))
+                .overflow_hidden()
+                .bg(palette.theme.surface)
+                .child(
+                    gpui::img(image)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                );
+        }
+        command_tile(
+            result_presentation::command(command).glyph,
+            self.icon_sources.get(&command.id).map(String::as_str),
+            &self.data_dir.join("icons"),
+            size,
+            palette,
+            window,
+            cx,
+        )
     }
 
     pub(super) fn actions_panel(
@@ -114,16 +130,25 @@ impl Launcher {
         let theme = palette.theme;
         let token = panel.target().token();
         let target_changed = !panel.is_current(&self.engine);
-        let (target_icon, target_title, app_path) = self.panel_target(panel);
-        let artwork = command_tile(
-            target_icon,
-            app_path,
-            &self.data_dir.join("icons"),
-            20.,
-            palette,
-            window,
-            cx,
-        );
+        let (target_title, artwork) = match panel.target() {
+            PanelTarget::Calculator { expression, .. } => {
+                (expression.as_str(), tile(Icon::Calculator, 20., palette))
+            }
+            PanelTarget::Command { id, .. } => self
+                .engine
+                .results()
+                .iter()
+                .find(|command| &command.id == id)
+                .map_or_else(
+                    || ("Command unavailable", tile(Icon::Warning, 20., palette)),
+                    |command| {
+                        (
+                            command.title.as_str(),
+                            self.result_artwork(command, 20., palette, window, cx),
+                        )
+                    },
+                ),
+        };
         let menu = div()
             .id(SharedString::from(format!(
                 "actions-menu:{}:{}",
@@ -189,6 +214,9 @@ impl Launcher {
                                 ActionId::Primary => Icon::Open,
                                 ActionId::CopyTarget => Icon::Copy,
                                 ActionId::ToggleFavorite => Icon::Pin,
+                                ActionId::ConfigureWindowCommand
+                                | ActionId::WindowManagementSettings => Icon::Settings,
+                                ActionId::DuplicateWindowCommand => Icon::Copy,
                             };
                             let row = div()
                                 .id(SharedString::from(format!(

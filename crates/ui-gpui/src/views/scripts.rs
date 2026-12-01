@@ -331,8 +331,11 @@ impl ScriptsMode {
     }
 
     /// Replaces all rows (for example after a library refresh).
-    pub(crate) fn replace_rows(&mut self, rows: Vec<ScriptRow>) {
+    pub(crate) fn replace_rows(&mut self, mut rows: Vec<ScriptRow>) {
         let selected_id = self.selected_row().map(|row| row.id.clone());
+        for row in &mut rows {
+            row.running = self.run.running && self.run.script_id.as_deref() == Some(&row.id);
+        }
         self.rows = rows;
         self.refresh_visible(selected_id.as_deref());
     }
@@ -361,6 +364,7 @@ impl ScriptsMode {
     /// Marks a script as the active run and appends an informational line.
     pub(crate) fn begin_run(&mut self, script_id: impl Into<String>, run_id: u64) {
         let script_id = script_id.into();
+        self.console.clear();
         for row in &mut self.rows {
             row.running = row.id == script_id;
         }
@@ -473,10 +477,14 @@ impl ScriptsMode {
         }
     }
 
-    /// Default activation: cancel while running, otherwise run the selection.
+    /// Default activation only controls the selected script.
     pub(crate) fn activate(&mut self) -> Option<ScriptIntent> {
         if self.run.running {
-            self.apply_action(ScriptAction::Cancel)
+            if self.selected_row().is_some_and(|row| row.running) {
+                self.apply_action(ScriptAction::Cancel)
+            } else {
+                None
+            }
         } else {
             self.apply_action(ScriptAction::Run)
         }
@@ -613,6 +621,18 @@ mod tests {
         assert!(mode.rows()[0].running);
         assert_eq!(mode.activate(), Some(ScriptIntent::Cancel { run: 7 }));
         assert_eq!(mode.available_actions(), vec![ScriptAction::Cancel]);
+        mode.apply_query("deploy");
+        assert_eq!(
+            mode.activate(),
+            None,
+            "Enter on a different script must not cancel the build"
+        );
+        mode.replace_rows(vec![
+            ScriptRow::new("build", "Build all", "cargo"),
+            ScriptRow::new("deploy", "Deploy", "deploy.ps1"),
+        ]);
+        mode.apply_query("build");
+        assert_eq!(mode.activate(), Some(ScriptIntent::Cancel { run: 7 }));
 
         mode.handle_event(ScriptConsoleEvent::Stdout("hello".to_owned()));
         mode.handle_event(ScriptConsoleEvent::Truncated { dropped: 3 });
@@ -624,6 +644,14 @@ mod tests {
         assert_eq!(mode.status(), "Exited with code 0");
         assert!(mode.available_actions().contains(&ScriptAction::Retry));
         assert!(!mode.rows()[0].running);
+
+        mode.begin_run("deploy", 8);
+        assert_eq!(mode.run_state().script_id.as_deref(), Some("deploy"));
+        assert_eq!(
+            mode.console().len(),
+            1,
+            "new output must not contain the previous run"
+        );
     }
 
     #[test]

@@ -47,6 +47,14 @@ impl Launcher {
         if self.is_composing(cx) {
             return;
         }
+        if let Some(form) = self.local.form.as_ref() {
+            if let Some(index) = form.placeholder {
+                self.insert_placeholder(index, window, cx);
+            } else if form.is_snippet() && self.form_inputs[2].focus_handle(cx).is_focused(window) {
+                self.add_editor_tags(window, cx);
+            }
+            return;
+        }
         if self.panel.is_some() {
             self.execute_panel(None, window, cx);
             return;
@@ -69,6 +77,10 @@ impl Launcher {
 
     pub(crate) fn execute_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_composing(cx) {
+            return;
+        }
+        #[cfg(windows)]
+        if self.save_window_editor(window, cx) {
             return;
         }
         if self.setup.is_some() {
@@ -154,7 +166,7 @@ impl Launcher {
                 self.resync_search();
                 self.dismiss(false, window, cx);
             }
-            Err(error) => self.status = format!("Could not open: {error}"),
+            Err(error) => self.notify_collection(format!("Could not open: {error}"), cx),
         }
         compat::focus(window, &self.input.focus_handle(cx), cx);
         cx.notify();
@@ -165,7 +177,7 @@ impl Launcher {
     /// Use is recorded and the launcher is dismissed only when the host
     /// reports a positive, observed outcome (`Launched` or `Switched`).
     /// `Denied`, `Failed`, `Unverified` and `NoTarget` stay visible in the
-    /// status line and leave the launcher open.
+    /// notification and leave the launcher open.
     pub(crate) fn execute_application(
         &mut self,
         id: CommandId,
@@ -210,6 +222,8 @@ impl Launcher {
             self.engine.record_use(&id);
             self.resync_search();
             self.dismiss(false, window, cx);
+        } else {
+            self.notify_collection(self.status.clone(), cx);
         }
         compat::focus(window, &self.input.focus_handle(cx), cx);
         cx.notify();
@@ -259,6 +273,13 @@ impl Launcher {
             return;
         }
         if let Some(command) = self.engine.selected().cloned() {
+            if result_presentation::copy_action(&command).is_none() {
+                self.notify_collection(
+                    "Copying this clipboard format is unavailable on this platform.".into(),
+                    cx,
+                );
+                return;
+            }
             if matches!(command.kind, CommandKind::Feature { .. })
                 && self.copy_feature_command(&command, window, cx)
             {
@@ -274,6 +295,7 @@ impl Launcher {
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.status = copy_status("Target");
+            self.notify_collection(self.status.clone(), cx);
         }
         self.close_actions(window, cx);
         cx.notify();
