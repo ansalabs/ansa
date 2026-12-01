@@ -118,6 +118,7 @@ pub fn clipboard_source_icon(app: &crate::SourceApp) -> Option<String> {
     imp::source_icon(app)
 }
 
+#[cfg(windows)]
 const SNIPPING_PACKAGE: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe";
 
 /// Whether a clipboard source is Windows Snipping Tool or its capture host.
