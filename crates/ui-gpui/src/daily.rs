@@ -1285,7 +1285,11 @@ mod tests {
                 .any(|command| command.id.as_str() == SETUP_COMMAND_ID)
         );
 
-        let app = AppEntry::new("app:fixture", "Fixture", "/native/fixture");
+        let mut app = AppEntry::new("app:fixture", "Fixture", "/native/fixture");
+        // Mark the fixture broken so every host renders a subtitle; the label
+        // differs by platform (Windows "Broken shortcut", elsewhere
+        // "Unavailable application") and must never claim "Windows" off Windows.
+        app.broken = Some("fixture application is unavailable".into());
         let load = refresh_catalog(Some(&mut driver), Ok(vec![app])).expect("native catalog");
         assert_eq!(load.applications, 1);
         assert_eq!(load.quicklinks, 1);
