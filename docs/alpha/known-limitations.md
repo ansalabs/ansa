@@ -10,7 +10,7 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   live in `ansa-platform-windows`. macOS and Linux adapters exist and are
   cross-target compile-checked, but their native lifecycle, focus, clipboard,
   vault and window paths have not been accepted on hardware. Wayland window
-  management is explicitly unsupported.
+  operations are compositor- and protocol-dependent.
 - **No installer, uninstaller, auto-update or crash reporting.** Installation is
   a Cargo build/install. Uninstallation is deleting the binary and data
   directory. There is no signed distribution.
@@ -65,12 +65,9 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   available through the CLI/storage APIs, not a desktop settings screen.
 - **No persistence of ranking signals.** Usage counts, recency and favorites are
   not written to storage and reset when the process exits.
-- **Automatic paste is opt-in and unverified.** Clipboard rows and snippets use
-  the shared copy-first transaction. A captured Windows target enables a
-  best-effort automatic attempt, but there is no destination-evidence oracle, so
-  the outcome is reported as `Unverified` at best. macOS and Linux hosts do not
-  implement input insertion and use the copy-only fallback. Emoji mode still
-  copies and says "paste manually".
+- **Automatic paste depends on platform and destination.** Windows and X11
+  can report shortcut dispatch. macOS snippet insertion can verify editable
+  controls through Accessibility. Emoji mode remains copy-only.
 - **Snippet and script editors use local, bounded records.** Snippet content is
   plain text, and neither record type stores custom icons. Keywords are used for
   search within Ansa; typing them in other apps does not expand snippets. Tag
@@ -121,40 +118,31 @@ implemented or not verified. It is not a promise that unlisted behavior is safe.
   clipboard history are sealed with Windows DPAPI. Any same-user process can
   decrypt them; `lock()` is a session gate, not cryptographic re-authentication.
   There is no cross-user/machine recovery or backup migration yet.
-- **Clipboard capture is event-driven on Windows and polling elsewhere.** History
-  has a split search/preview UI. Windows uses a message-only clipboard listener
-  with a 700 ms fallback poll; macOS/Linux have no platform event stream.
-  Windows captures and restores original PNG, CF_DIB and CF_DIBV5 image data
-  within the history quota; only previews are downscaled. Snipping Tool can flush
-  ownership before observation, so a short-lived overlay hint may attribute the
-  image, and identical ownerless repeats are reconciled by payload. macOS/Linux
-  image capture and copy are unsupported. Automatic image insertion is not implemented;
-  file-list insertion is also unsupported. Link rows are detected from an `http(s)://` first
-  line; copying a new link prefetches it, and selecting one also fetches
-  bounded page metadata, favicon and OpenGraph image from the public host. That
-  is the only network path: private/loopback targets, non-standard ports,
-  credentials, oversized responses and excess redirects are refused, and
-  metadata is treated as untrusted text. Prefetch requests are one per newly
-  copied link plus up to eight visible link rows when the history opens; at most
-  eight run concurrently, and the session cache holds at most 32 URLs. The fetch
-  is not cached across restarts and there is no per-site opt-out yet. Day
-  groups and copied times are UTC. Heuristics are not proof of sensitivity;
-  pause and private mode are persisted in settings and re-applied before
-  capture resumes. Disabling private mode may still capture whatever remains on
-  the OS clipboard at that moment.
-- **Insertion evidence is incomplete.** A Windows clipboard/target/`SendInput`
-  host exists, but no destination oracle confirms that text arrived. The
-  transaction therefore reports `Inserted` only in fake-host tests; production
-  outcomes are copy fallback or `Unverified`. Real end-to-end paste acceptance
-  has not been run.
+- **Clipboard format and ownership limits differ by session.** Windows uses a
+  clipboard listener with a 700 ms fallback poll; Unix reads and image decoding
+  run on a worker. The split search/preview UI supports text, images, and local
+  file selections. Links are previewed locally. Automatic image or file-list
+  paste is unavailable. Day groups and copied times are UTC. Heuristics are not
+  proof of sensitivity. Pause and private mode are persisted; after resuming,
+  the current selection may be captured. See the [platform matrix](../platform-parity.md)
+  for native format and interoperability limits.
+- **Insertion evidence is incomplete.** Windows and X11 can dispatch a paste
+  shortcut without confirming insertion. Under WSL, the X11 fixture verified
+  real editor content after dispatch and restored the previous external
+  selection; ANSA still reports the paste itself as unverified. macOS AX
+  editing verifies text in controls that expose readback; other controls need
+  manual paste. Wayland remains copy-only. Physical desktop acceptance of
+  these paths is pending.
 - **Scripts are trusted local code, not sandboxed.** They run with the user's
   privileges. Windows cancellation uses a job object with a reported
-  `taskkill`/direct-child fallback; the Unix process-group path is compile-only
-  here. A process that deliberately escapes the job/group may survive.
-- **macOS/X11 window actions are compile-checked only.** Focus and placement
-  depend on Automation/Accessibility permission (macOS) or window-manager
-  cooperation (X11); denial or an unconfirmed result is reported instead of
-  retried. Wayland returns unsupported.
+  `taskkill`/direct-child fallback. Unix cancellation sends `SIGTERM` to the
+  process group, waits 300 ms, then escalates; this passed natively under WSL.
+  A process that deliberately escapes the job/group may survive.
+- **Unix window actions have virtual-session evidence only.** macOS uses
+  Accessibility. X11 EWMH/ICCCM operations and snippet insertion passed under
+  Xvfb + Openbox; Wayland window routes passed under nested headless Sway.
+  Physical monitors, mixed DPI, compositor shortcuts and KDE/GNOME/Hyprland
+  sessions remain unverified. See the [platform matrix](../platform-parity.md).
 - **External quicklink imports cannot run while Ansa is live** because of the
   single-instance storage lock. Import with Ansa closed, then start it.
 

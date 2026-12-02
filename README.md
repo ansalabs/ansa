@@ -21,6 +21,8 @@ cargo run --locked -p ansa-cli -- search terminal
 
 Run `cargo test --workspace --locked` to include the UI text-model tests, or `cargo run --locked -p ansa-desktop -- --smoke-test` for an automatically closing native startup check. The local validation record is in [`docs/validation-2026-11-20.md`](docs/validation-2026-11-20.md).
 
+See the [desktop support matrix and setup guide](docs/platform-parity.md) for clipboard formats, X11 commands, permissions, Wayland support, and verification status.
+
 The alpha CLI exposes the Phase 1 surfaces without the desktop UI:
 
 ```sh
@@ -50,12 +52,10 @@ The default workspace builds the renderer-independent core and CLI. Build the na
 - Licensed Unicode 16.0 emoji/symbol search with grapheme integrity, accessible variants and bounded recents/favorites.
 - First-run onboarding state with recoverable shortcut conflicts, permission explanations and JSON persistence.
 - Windows Ctrl+Space summon, with shortcut registration errors shown explicitly.
-- Checked, best-effort Windows focus return on dismissal; no input injection or automatic paste.
+- Checked, best-effort Windows focus return; an automatic text paste request is reported as unverified unless the destination confirms it.
 - No query telemetry, cloud calls or extension execution. Clipboard history is
-  local, vault-sealed and polled only while Ansa runs; it is not uploaded or
-  synced. Copying or selecting an HTTP(S) clipboard link may fetch that public
-  page's preview metadata, favicon and OpenGraph image; this is the only network
-  path and it is bounded.
+  local, vault-sealed and polled only while Ansa runs. Clipboard links are
+  previewed locally without fetching the page or its artwork.
 
 The desktop now consumes the `DailyDriver` composition root for persisted quicklinks, a basic `Start Setup` onboarding surface and an explicit `emoji <query>` copy mode. Quicklink authoring, full emoji browsing/variant selection and complete onboarding screens remain follow-up work, and the two-week human dogfooding gate is open; see [`docs/alpha/known-limitations.md`](docs/alpha/known-limitations.md).
 
