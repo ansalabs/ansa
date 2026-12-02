@@ -91,6 +91,65 @@ fn decode_image(decoder: impl ImageDecoder) -> Option<DynamicImage> {
     DynamicImage::from_decoder(decoder).ok()
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(crate) fn normalize_native_image(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> Result<(Vec<u8>, u32, u32), crate::ClipboardError> {
+    use image::{GenericImageView as _, ImageEncoder as _, ImageReader};
+    use std::io::{self, Write};
+
+    use crate::model::MAX_IMAGE_BYTES;
+
+    struct BoundedPng(Vec<u8>);
+
+    impl Write for BoundedPng {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() > MAX_IMAGE_BYTES - self.0.len() {
+                return Err(io::Error::other(
+                    "encoded image exceeds the clipboard limit",
+                ));
+            }
+            self.0.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for BoundedPng {
+        fn drop(&mut self) {
+            wipe_bytes(&mut self.0);
+        }
+    }
+
+    let invalid = || crate::ClipboardError::MalformedPayload {
+        reason: "clipboard image could not be decoded within the capture limits",
+    };
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err(invalid());
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    // ImageReader::decode reserves the decoded size before allocating pixels.
+    let image = reader.decode().map_err(|_| invalid())?;
+    let (width, height) = image.dimensions();
+    if format == ImageFormat::Png {
+        return Ok((bytes.to_vec(), width, height));
+    }
+    let mut output = BoundedPng(Vec::new());
+    image::codecs::png::PngEncoder::new(&mut output)
+        .write_image(image.as_bytes(), width, height, image.color().into())
+        .map_err(|_| invalid())?;
+    Ok((std::mem::take(&mut output.0), width, height))
+}
+
 /// Decrypted text, file-list or image content.
 #[derive(PartialEq, Eq)]
 pub enum ClipboardContent {

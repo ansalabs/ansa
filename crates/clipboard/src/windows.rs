@@ -112,6 +112,15 @@ pub fn write_clipboard_text(
     imp::write_text(owner.get() as *mut std::ffi::c_void, text)
 }
 
+/// Publish absolute local paths as a copy selection without opening the files.
+#[cfg(windows)]
+pub fn write_clipboard_files(
+    owner: std::num::NonZeroIsize,
+    paths: &[String],
+) -> Result<(), ClipboardError> {
+    imp::write_files(owner.get() as *mut std::ffi::c_void, paths)
+}
+
 /// Resolve an icon source for a process previously observed in this session.
 #[cfg(windows)]
 pub fn clipboard_source_icon(app: &crate::SourceApp) -> Option<String> {
@@ -894,6 +903,84 @@ mod imp {
         result
     }
 
+    pub(super) fn write_files(owner: *mut c_void, paths: &[String]) -> Result<(), ClipboardError> {
+        let mut bytes = Vec::new();
+        let result = encode_dropfiles(paths, &mut bytes)
+            .and_then(|()| write_payload(owner, CF_HDROP, &bytes, None));
+        crate::content::wipe_bytes(&mut bytes);
+        result
+    }
+
+    fn encode_dropfiles(paths: &[String], bytes: &mut Vec<u8>) -> Result<(), ClipboardError> {
+        use std::path::{Component, Path, Prefix};
+
+        let invalid = ClipboardError::InvalidArgument {
+            reason: "file selection must contain bounded absolute local paths",
+        };
+        if paths.is_empty() || paths.len() > MAX_FILES as usize {
+            return Err(invalid);
+        }
+        // DROPFILES: pFiles, POINT, fNC, fWide. Windows expects UTF-16LE.
+        const HEADER: [u8; 20] = [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+        bytes.extend_from_slice(&HEADER);
+        for path in paths {
+            let native = Path::new(path);
+            let local = matches!(
+                native.components().next(),
+                Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            );
+            let units = path.encode_utf16().count();
+            if !local
+                || !native.is_absolute()
+                || path.contains('\0')
+                || units >= MAX_PATH_UNITS as usize
+                || !hdrop_budget_allows((bytes.len() - HEADER.len()) / 2, (units + 2) as u32)
+            {
+                return Err(invalid);
+            }
+            bytes.extend(path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        }
+        bytes.extend_from_slice(&[0, 0]);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn native_dropfiles_is_readable_by_the_windows_shell_api() {
+        let paths = [
+            "C:\\Not required to exist\\folder é".to_owned(),
+            format!("\\\\?\\C:\\long\\{}雪.txt", "wide-folder\\".repeat(28)),
+        ];
+        let mut bytes = Vec::new();
+        encode_dropfiles(&paths, &mut bytes).unwrap();
+        assert!(bytes.ends_with(&[0, 0, 0, 0]));
+        let memory = ClipboardMemory::new(&bytes).unwrap();
+        // SAFETY: the memory holds a live DROPFILES block; a null output buffer
+        // requests the count, then each path's required buffer length.
+        assert_eq!(
+            unsafe { DragQueryFileW(memory.0, DRAG_QUERY_FILE_COUNT, std::ptr::null_mut(), 0) },
+            2
+        );
+        for (index, path) in paths.iter().enumerate() {
+            // SAFETY: the block is still live and `buffer` has `length + 1`
+            // writable UTF-16 code units, including the terminator.
+            let length = unsafe { DragQueryFileW(memory.0, index as u32, std::ptr::null_mut(), 0) };
+            let mut buffer = vec![0; length as usize + 1];
+            let copied =
+                unsafe { DragQueryFileW(memory.0, index as u32, buffer.as_mut_ptr(), length + 1) };
+            assert_eq!(copied, length);
+            assert_eq!(
+                String::from_utf16(&buffer[..length as usize]).unwrap(),
+                *path
+            );
+        }
+        for invalid in ["relative", "\\\\remote\\share\\file", "C:\\file\0hidden"] {
+            let mut bytes = Vec::new();
+            assert!(encode_dropfiles(&[invalid.to_owned()], &mut bytes).is_err());
+        }
+    }
+
     fn write_payload(
         owner: *mut c_void,
         format: u32,
@@ -906,12 +993,24 @@ mod imp {
         }
         let original = ClipboardMemory::new(bytes)?;
         let exclusion = ClipboardMemory::new(&[0; 4])?;
+        let copy_effect = if format == CF_HDROP {
+            let effect = registered_format("Preferred DropEffect");
+            if effect == 0 {
+                return Err(native("RegisterClipboardFormatW"));
+            }
+            Some((effect, ClipboardMemory::new(&1u32.to_le_bytes())?))
+        } else {
+            None
+        };
         let _guard = ClipboardGuard::open(owner)?;
         // SAFETY: the guard holds an open clipboard with a non-null owner.
         if unsafe { EmptyClipboard() } == 0 {
             return Err(native("EmptyClipboard"));
         }
         exclusion.publish(exclusion_format)?;
+        if let Some((effect, memory)) = copy_effect {
+            memory.publish(effect)?;
+        }
         original.publish(format)?;
         if let Some(fallback) = fallback {
             // The original is already available even if the optional

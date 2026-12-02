@@ -685,6 +685,31 @@ pub struct ClipboardStore {
     pending_source: Option<(SourceApp, u64)>,
 }
 
+/// Bounded native clipboard read prepared by an unlocked store.
+pub struct NativeCaptureRequest {
+    policy: CapturePolicy,
+    seen: Vec<u64>,
+}
+
+impl std::fmt::Debug for NativeCaptureRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NativeCaptureRequest")
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeCaptureRequest {
+    /// Read on a worker; `None` means that this generation is already known.
+    pub fn read(self) -> Result<Option<ClipboardSnapshot>, ClipboardError> {
+        let sequence = crate::native::sequence()?;
+        if sequence != 0 && self.seen.contains(&sequence) {
+            return Ok(None);
+        }
+        crate::native::read(Some(&self.policy)).map(Some)
+    }
+}
+
 impl fmt::Debug for ClipboardStore {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -902,30 +927,53 @@ impl ClipboardStore {
         self.locked
     }
 
-    /// Read and capture the current native selection. A locked, paused or
-    /// private store does not ask the desktop for clipboard contents.
+    /// Read and capture the current native selection.
     pub fn capture_current(&mut self, now: u64) -> Result<CaptureReport, ClipboardError> {
-        #[cfg(windows)]
-        {
-            self.sync_lock();
-            if let Some(reason) = gate_rejection(self.capture_gate()) {
-                return Ok(CaptureReport::Skipped(reason));
-            }
-            let sequence = crate::windows::sequence();
-            if sequence != 0
-                && (self.last_memory_sequence == sequence
-                    || self
-                        .history
-                        .items()
-                        .iter()
-                        .any(|item| item.sequence == sequence))
-            {
-                return Ok(CaptureReport::Duplicate);
-            }
+        let request = match self.prepare_native_capture() {
+            Ok(request) => request,
+            Err(reason) => return Ok(CaptureReport::Skipped(reason)),
+        };
+        match request.read()? {
+            Some(snapshot) => self.commit_native_capture(snapshot, now),
+            None => Ok(CaptureReport::Duplicate),
         }
-        self.capture_from(now, |policy| crate::native::read(Some(policy)))
     }
 
+    /// Snapshot the capture policy for an off-thread read. Locked, paused and
+    /// private stores do not issue a read request.
+    pub fn prepare_native_capture(&mut self) -> Result<NativeCaptureRequest, CaptureRejection> {
+        self.sync_lock();
+        if let Some(reason) = gate_rejection(self.capture_gate()) {
+            return Err(reason);
+        }
+        let mut seen: Vec<u64> = self
+            .history
+            .items()
+            .iter()
+            .map(|item| item.sequence)
+            .collect();
+        seen.push(self.last_memory_sequence);
+        seen.push(self.replay_sequence);
+        Ok(NativeCaptureRequest {
+            policy: self.history.policy().clone(),
+            seen,
+        })
+    }
+
+    /// Commit an observation on the store's owning thread. Rechecks the
+    /// current privacy and capture policy before sealing.
+    pub fn commit_native_capture(
+        &mut self,
+        snapshot: ClipboardSnapshot,
+        now: u64,
+    ) -> Result<CaptureReport, ClipboardError> {
+        if self.matches_replayed_text(&snapshot) {
+            return Ok(CaptureReport::Duplicate);
+        }
+        self.capture(snapshot, now)
+    }
+
+    #[cfg(test)]
     fn capture_from(
         &mut self,
         now: u64,
@@ -936,10 +984,7 @@ impl ClipboardStore {
             return Ok(CaptureReport::Skipped(reason));
         }
         let snapshot = read(self.history.policy())?;
-        if self.matches_replayed_text(&snapshot) {
-            return Ok(CaptureReport::Duplicate);
-        }
-        self.capture(snapshot, now)
+        self.commit_native_capture(snapshot, now)
     }
 
     /// Mark a shell-owned text write on platforms without a write-side marker.

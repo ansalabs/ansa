@@ -96,8 +96,20 @@ impl CaptureCapabilities {
             transport,
             text,
             file_list,
-            image: CaptureSupport::Unsupported {
-                reason: IMAGE_UNSUPPORTED,
+            image: match transport {
+                ClipboardTransport::Windows => CaptureSupport::Available,
+                ClipboardTransport::MacOs
+                | ClipboardTransport::X11
+                | ClipboardTransport::Wayland
+                    if !matches!(text, CaptureSupport::Unsupported { .. }) =>
+                {
+                    CaptureSupport::Degraded {
+                        reason: "supported encoded image types only; native bitmap handles are not read",
+                    }
+                }
+                _ => CaptureSupport::Unsupported {
+                    reason: IMAGE_UNSUPPORTED,
+                },
             },
         }
     }
@@ -151,6 +163,17 @@ pub fn read_clipboard_snapshot() -> Result<ClipboardSnapshot, ClipboardError> {
     read(None)
 }
 
+pub(crate) fn sequence() -> Result<u64, ClipboardError> {
+    #[cfg(windows)]
+    return Ok(windows::sequence());
+    #[cfg(target_os = "macos")]
+    return crate::macos::sequence();
+    #[cfg(target_os = "linux")]
+    return crate::linux::sequence();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    Ok(0)
+}
+
 pub(crate) fn read(
     policy: Option<&crate::CapturePolicy>,
 ) -> Result<ClipboardSnapshot, ClipboardError> {
@@ -190,13 +213,18 @@ pub(crate) mod offer {
     pub(crate) const MAX_BYTES: usize = crate::windows::MAX_TEXT_BYTES;
     pub(crate) const MAX_FILES: usize = crate::windows::MAX_FILES as usize;
     pub(crate) const MAX_PATH_BYTES: usize = crate::windows::MAX_PATH_UNITS as usize;
+    pub(crate) const REPLAY_MARKER: &str = "application/x-ansa-clipboard-replay";
 
     #[cfg(any(target_os = "linux", test))]
     pub(crate) const URI_LIST: &str = "text/uri-list";
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) const GNOME_FILES: &str = "x-special/gnome-copied-files";
     #[cfg(any(target_os = "macos", test))]
     pub(crate) const MAC_FILE: &str = "public.file-url";
     #[cfg(any(target_os = "macos", test))]
     pub(crate) const MAC_TEXT: &str = "public.utf8-plain-text";
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) const MAC_PNG: &str = "public.png";
 
     #[derive(Clone, Copy)]
     pub(crate) enum Dialect {
@@ -210,7 +238,17 @@ pub(crate) mod offer {
     pub(crate) enum Format {
         Text,
         Files,
-        Image,
+        Image(image::ImageFormat),
+        UnsupportedImage,
+    }
+
+    impl Format {
+        pub(crate) fn transfer_limit(self) -> usize {
+            match self {
+                Self::Image(_) => crate::model::MAX_IMAGE_BYTES,
+                _ => MAX_BYTES,
+            }
+        }
     }
 
     fn marker(dialect: Dialect, name: &str) -> bool {
@@ -226,7 +264,8 @@ pub(crate) mod offer {
             #[cfg(any(target_os = "linux", test))]
             Dialect::Linux => &["x-kde-passwordManagerHint"],
         };
-        names.iter().any(|known| name.eq_ignore_ascii_case(known))
+        name.eq_ignore_ascii_case(REPLAY_MARKER)
+            || names.iter().any(|known| name.eq_ignore_ascii_case(known))
     }
 
     pub(crate) fn add_type(types: &mut Vec<String>, name: &str) -> Result<(), ClipboardError> {
@@ -254,6 +293,15 @@ pub(crate) mod offer {
                 if let Some(name) = find(MAC_FILE) {
                     return Some((Format::Files, name, "text/uri-list"));
                 }
+                for (name, encoding) in [
+                    (MAC_PNG, image::ImageFormat::Png),
+                    ("public.tiff", image::ImageFormat::Tiff),
+                    ("public.jpeg", image::ImageFormat::Jpeg),
+                ] {
+                    if let Some(name) = find(name) {
+                        return Some((Format::Image(encoding), name, mac_mime(name)?));
+                    }
+                }
                 if let Some(name) = find(MAC_TEXT) {
                     return Some((Format::Text, name, "text/plain"));
                 }
@@ -261,7 +309,7 @@ pub(crate) mod offer {
                     .find(|name| mac_mime(name).is_some_and(|mime| mime.starts_with("image/")))
                     .map(|name| {
                         (
-                            Format::Image,
+                            Format::UnsupportedImage,
                             name.as_str(),
                             mac_mime(name).unwrap_or("image/*"),
                         )
@@ -271,6 +319,18 @@ pub(crate) mod offer {
             Dialect::Linux => {
                 if let Some(name) = find(URI_LIST) {
                     return Some((Format::Files, name, URI_LIST));
+                }
+                if let Some(name) = find(GNOME_FILES) {
+                    return Some((Format::Files, name, URI_LIST));
+                }
+                for (mime, encoding) in [
+                    ("image/png", image::ImageFormat::Png),
+                    ("image/jpeg", image::ImageFormat::Jpeg),
+                    ("image/tiff", image::ImageFormat::Tiff),
+                ] {
+                    if let Some(name) = find(mime) {
+                        return Some((Format::Image(encoding), name, mime));
+                    }
                 }
                 // Only UTF-8; legacy STRING (Latin-1) and COMPOUND_TEXT are not
                 // guessed or passed through lossy decoding.
@@ -289,7 +349,7 @@ pub(crate) mod offer {
                                 .iter()
                                 .any(|alias| name.eq_ignore_ascii_case(alias))
                     })
-                    .map(|name| (Format::Image, name.as_str(), "image/*"))
+                    .map(|name| (Format::UnsupportedImage, name.as_str(), "image/*"))
             }
         }
     }
@@ -357,7 +417,8 @@ pub(crate) mod offer {
         let mut snapshot = match format {
             Format::Text => ClipboardSnapshot::text(sequence, ""),
             Format::Files => ClipboardSnapshot::file_list(sequence, Vec::new()),
-            Format::Image => ClipboardSnapshot::image(sequence, IMAGE_UNSUPPORTED),
+            Format::Image(_) => ClipboardSnapshot::image_data(sequence, Vec::new(), 0, 0),
+            Format::UnsupportedImage => ClipboardSnapshot::image(sequence, IMAGE_UNSUPPORTED),
         }
         .with_mime_type(mime);
         if let Some(app) = source {
@@ -372,12 +433,25 @@ pub(crate) mod offer {
                     .filter_map(|name| mac_mime(name).map(String::from)),
             );
         }
-        if format != Format::Image
+        if format != Format::UnsupportedImage
             && !policy.is_some_and(|policy| offer_rejection(&snapshot, policy).is_some())
         {
             snapshot.content = receive(format, native_type)?;
         }
         Ok(snapshot)
+    }
+
+    pub(crate) fn image(
+        bytes: &[u8],
+        encoding: image::ImageFormat,
+    ) -> Result<SnapshotContent, ClipboardError> {
+        let (png, width, height) = crate::content::normalize_native_image(bytes, encoding)?;
+        Ok(SnapshotContent::ImageData {
+            bytes: png,
+            encoding: crate::ImageEncoding::Png,
+            width,
+            height,
+        })
     }
 
     pub(crate) fn text(bytes: &[u8]) -> Result<SnapshotContent, ClipboardError> {
@@ -389,6 +463,30 @@ pub(crate) mod offer {
         }
         let value = std::str::from_utf8(bytes).map_err(|_| malformed("invalid UTF-8"))?;
         Ok(SnapshotContent::Text(value.to_owned()))
+    }
+
+    pub(crate) fn encode_file_url(path: &str) -> Result<String, ClipboardError> {
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path.bytes().any(|byte| byte.is_ascii_control())
+            || path.len() > MAX_PATH_BYTES
+        {
+            return Err(malformed(
+                "file selection must contain bounded absolute local paths",
+            ));
+        }
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut uri = String::from("file://");
+        for byte in path.bytes() {
+            if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+                uri.push(char::from(byte));
+            } else {
+                uri.push('%');
+                uri.push(char::from(HEX[(byte >> 4) as usize]));
+                uri.push(char::from(HEX[(byte & 15) as usize]));
+            }
+        }
+        Ok(uri)
     }
 
     #[cfg(any(target_os = "linux", test))]
@@ -408,6 +506,19 @@ pub(crate) mod offer {
             }
         }
         Ok(files.finish())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn linux_files(name: &str, bytes: &[u8]) -> Result<SnapshotContent, ClipboardError> {
+        if name.eq_ignore_ascii_case(GNOME_FILES) {
+            return uri_list(
+                bytes
+                    .strip_prefix(b"copy\n")
+                    .or_else(|| bytes.strip_prefix(b"cut\n"))
+                    .ok_or_else(|| malformed("invalid GNOME file selection operation"))?,
+            );
+        }
+        uri_list(bytes)
     }
 
     pub(crate) struct Files {
@@ -758,12 +869,12 @@ mod tests {
     }
 
     #[test]
-    fn mime_matrix_is_strict_and_does_not_read_images_or_fallback_on_errors() {
+    fn mime_matrix_is_strict_and_does_not_fallback_on_errors() {
         let policy = CapturePolicy::default();
         let snapshot = offer::snapshot(
             Dialect::Linux,
             &names(&[
-                "image/png",
+                "image/webp",
                 "text/plain",
                 "UTF8_STRING",
                 "text/plain; charset=\"UTF-8\"",
@@ -783,7 +894,7 @@ mod tests {
         assert_eq!(snapshot.confidence, SourceConfidence::Unknown);
         assert!(matches!(&snapshot.content, SnapshotContent::Text(value) if value == "Café"));
         for (dialect, names) in [
-            (Dialect::Mac, names(&["public.tiff"])),
+            (Dialect::Mac, names(&["public.heic"])),
             (Dialect::Linux, names(&["PIXMAP"])),
         ] {
             let image = offer::snapshot(dialect, &names, 1, None, None, |_, _| {
@@ -820,6 +931,59 @@ mod tests {
             ),
             Err(ClipboardError::MalformedPayload { .. })
         ));
+    }
+
+    #[test]
+    fn encoded_image_wins_over_text_and_is_filtered_before_transfer() {
+        use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+        use std::io::Cursor;
+
+        let mut png = Vec::new();
+        let pixels = RgbaImage::from_pixel(3, 2, Rgba([3, 2, 1, 127]));
+        DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        assert!(offer::image(b"not png", ImageFormat::Png).is_err());
+        let types = names(&["text/plain", "image/png", "image/tiff"]);
+        let read = |format: Format, name: &str| {
+            assert_eq!(
+                (format, name),
+                (Format::Image(ImageFormat::Png), "image/png")
+            );
+            assert!(format.transfer_limit() >= png.len());
+            offer::image(&png, ImageFormat::Png)
+        };
+        let snapshot = offer::snapshot(Dialect::Linux, &types, 1, None, None, read).unwrap();
+        assert!(matches!(
+            &snapshot.content,
+            SnapshotContent::ImageData { bytes, width: 3, height: 2, .. } if bytes == &png
+        ));
+        let policy = CapturePolicy {
+            excluded_formats: vec![ClipboardFormat::Image],
+            ..CapturePolicy::default()
+        };
+        let snapshot = offer::snapshot(Dialect::Linux, &types, 2, None, Some(&policy), |_, _| {
+            panic!("excluded image bytes must not be read")
+        })
+        .unwrap();
+        assert_eq!(
+            evaluate(&snapshot, &policy, CaptureGate::default()),
+            FilterOutcome::Reject(CaptureRejection::FormatExcluded(ClipboardFormat::Image))
+        );
+    }
+
+    #[test]
+    fn local_file_replay_urls_round_trip_without_remote_access() {
+        let path = "/tmp/élan #100%/file?name";
+        let uri = offer::encode_file_url(path).unwrap();
+        assert_eq!(uri, "file:///tmp/%C3%A9lan%20%23100%25/file%3Fname");
+        assert!(matches!(
+            &offer::uri_list(uri.as_bytes()).unwrap(),
+            SnapshotContent::FileList(paths) if paths == &[path]
+        ));
+        for invalid in ["relative", "//remote/file", "/tmp/embedded\0nul"] {
+            assert!(offer::encode_file_url(invalid).is_err());
+        }
     }
 
     #[test]

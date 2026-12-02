@@ -21,11 +21,11 @@ fn native_desktop_capture_probe() {
     };
     let capabilities = clipboard_capture_capabilities();
     assert_eq!(capabilities.transport, expected_transport);
-    assert!(matches!(
-        capabilities.image,
-        CaptureSupport::Unsupported { .. }
-    ));
     if mode == "unavailable" {
+        assert!(matches!(
+            capabilities.image,
+            CaptureSupport::Unsupported { .. }
+        ));
         assert!(matches!(
             capabilities.text,
             CaptureSupport::Unsupported { .. }
@@ -48,6 +48,10 @@ fn native_desktop_capture_probe() {
         capabilities.file_list,
         CaptureSupport::Unsupported { .. }
     ));
+    assert!(!matches!(
+        capabilities.image,
+        CaptureSupport::Unsupported { .. }
+    ));
 
     let root = tempfile::tempdir().expect("temp profile");
     let vault = Vault::open(root.path().join("vault")).expect("OS vault; no plaintext fallback");
@@ -60,7 +64,7 @@ fn native_desktop_capture_probe() {
     }
     let report = store.capture_current(1).expect("native capture");
     match mode.as_str() {
-        "marked" | "image" | "sensitive" => {
+        "marked" | "unsupported-image" | "sensitive" => {
             let reason = match mode.as_str() {
                 "marked" => CaptureRejection::MonitorProcessingExcluded,
                 "sensitive" => CaptureRejection::SensitiveContent,
@@ -71,7 +75,7 @@ fn native_desktop_capture_probe() {
             assert_eq!(store.cached_preview_count(), 0);
             assert!(!history.join("history.json").exists());
         }
-        "text" | "files" => {
+        "text" | "files" | "image" => {
             let CaptureReport::Stored(record) = report else {
                 panic!("expected the prepared fixture to be persisted")
             };
@@ -84,6 +88,10 @@ fn native_desktop_capture_probe() {
                 }
                 (ClipboardContent::FileList(paths), "files") => {
                     assert!(paths == &["/tmp/ansa-native-file-fixture.txt"])
+                }
+                (ClipboardContent::Image { width, height, .. }, "image") => {
+                    assert_eq!((*width, *height), (64, 32));
+                    assert!(data.content.image_preview_png().is_some());
                 }
                 _ => panic!("unexpected fixture format"),
             }

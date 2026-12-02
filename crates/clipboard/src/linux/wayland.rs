@@ -1,5 +1,8 @@
-//! Read-only Wayland data control. No focus surfaces, portal simulation, shell
+//! Wayland data control. No focus surfaces, portal simulation, shell
 //! helpers, primary selection or fallback to an XWayland shadow clipboard.
+
+mod replay;
+pub(super) use replay::serve;
 
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -28,7 +31,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
 };
 
 use super::{DEADLINE, connect_unix, failed, unavailable, wait};
-use crate::native::offer::{self, Dialect, Format, MAX_BYTES, MAX_OFFER_TYPES, Scratch};
+use crate::native::offer::{self, Dialect, Format, MAX_OFFER_TYPES, Scratch};
 use crate::native::{next_generation, unchanged};
 use crate::{CapturePolicy, ClipboardError, ClipboardSnapshot};
 
@@ -46,7 +49,13 @@ pub(super) struct Reader {
     // would not invalidate the cached reader.
     _registry: wl_registry::WlRegistry,
     globals: Option<(u32, u32)>,
+    device: Option<Device>,
     bad_connection: bool,
+}
+
+enum Device {
+    Ext(ext_device::ExtDataControlDeviceV1),
+    Wlr(wlr_device::ZwlrDataControlDeviceV1),
 }
 
 #[derive(Default)]
@@ -125,6 +134,7 @@ impl Reader {
             state: State::default(),
             _registry: registry.clone(),
             globals: None,
+            device: None,
             bad_connection: false,
         };
         reader.sync(deadline)?;
@@ -141,14 +151,14 @@ impl Reader {
         let manager_id = if let Some(id) = reader.state.ext {
             let manager =
                 registry.bind::<ext_manager::ExtDataControlManagerV1, _, _>(id, 1, &handle, ());
-            manager.get_data_device(&seat, &handle, ());
+            reader.device = Some(Device::Ext(manager.get_data_device(&seat, &handle, ())));
             manager.destroy();
             id
         } else if let Some(id) = reader.state.wlr {
             // Version 1 is sufficient and does not expose the primary selection.
             let manager =
                 registry.bind::<wlr_manager::ZwlrDataControlManagerV1, _, _>(id, 1, &handle, ());
-            manager.get_data_device(&seat, &handle, ());
+            reader.device = Some(Device::Wlr(manager.get_data_device(&seat, &handle, ())));
             manager.destroy();
             id
         } else {
@@ -166,6 +176,11 @@ impl Reader {
 
     pub(super) fn probe(&mut self) -> Result<(), ClipboardError> {
         self.sync(Instant::now() + DEADLINE)
+    }
+
+    pub(super) fn sequence(&mut self) -> Result<u64, ClipboardError> {
+        self.probe()?;
+        Ok(self.state.generation)
     }
 
     pub(super) fn dead(&self) -> bool {
@@ -196,11 +211,14 @@ impl Reader {
                 if self.state.generation != generation || selected.types()? != types {
                     return Err(ClipboardError::ClipboardChanged);
                 }
-                let data = self.receive(&selected, name, deadline)?;
+                let data = self.receive(&selected, name, deadline, format.transfer_limit())?;
                 match format {
                     Format::Text => offer::text(&data.0),
-                    Format::Files => offer::uri_list(&data.0),
-                    Format::Image => unreachable!("the offer layer never requests image bytes"),
+                    Format::Files => offer::linux_files(name, &data.0),
+                    Format::Image(encoding) => offer::image(&data.0, encoding),
+                    Format::UnsupportedImage => {
+                        unreachable!("unsupported image is never requested")
+                    }
                 }
             },
         );
@@ -222,6 +240,7 @@ impl Reader {
         offer: &Offer,
         name: &str,
         deadline: Instant,
+        limit: usize,
     ) -> Result<Scratch, ClipboardError> {
         let (read_fd, write_fd) =
             pipe_with(PipeFlags::CLOEXEC).map_err(|_| failed("open Wayland transfer pipe"))?;
@@ -230,7 +249,7 @@ impl Reader {
         offer.receive(name, &write_fd);
         drop(write_fd);
         self.flush(deadline)?;
-        read_pipe(File::from(read_fd), deadline)
+        read_pipe(File::from(read_fd), deadline, limit)
     }
 
     fn sync(&mut self, deadline: Instant) -> Result<(), ClipboardError> {
@@ -338,25 +357,23 @@ fn socket_path() -> Result<PathBuf, ClipboardError> {
     Ok(runtime.join(display))
 }
 
-fn read_pipe(mut file: File, deadline: Instant) -> Result<Scratch, ClipboardError> {
-    // A complete transfer requires EOF and at most MAX_BYTES. Read one extra
+fn read_pipe(mut file: File, deadline: Instant, limit: usize) -> Result<Scratch, ClipboardError> {
+    // A complete transfer requires EOF and at most `limit`. Read one extra
     // byte to distinguish exact-size offers from truncated oversized ones.
-    let mut data = Scratch(vec![0; MAX_BYTES + 1]);
-    let mut used = 0;
+    let mut data = Scratch(Vec::new());
+    let mut chunk = Scratch(vec![0; 16 * 1024]);
     loop {
         if Instant::now() >= deadline {
             return Err(failed("Wayland clipboard transfer timed out"));
         }
-        match file.read(&mut data.0[used..]) {
-            Ok(0) => {
-                data.0.truncate(used);
-                return Ok(data);
-            }
+        let available = chunk.0.len().min(limit + 1 - data.0.len());
+        match file.read(&mut chunk.0[..available]) {
+            Ok(0) => return Ok(data),
             Ok(n) => {
-                used += n;
-                if used > MAX_BYTES {
+                if n > limit - data.0.len() {
                     return Err(offer::limit("Wayland clipboard transfer bytes"));
                 }
+                data.0.extend_from_slice(&chunk.0[..n]);
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
@@ -529,6 +546,7 @@ data_control!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use offer::MAX_BYTES;
     use std::io::Write;
     use std::time::Duration;
 
@@ -543,7 +561,7 @@ mod tests {
         for size in [MAX_BYTES, MAX_BYTES + 1] {
             let (read, mut write) = pipe();
             let handle = std::thread::spawn(move || write.write_all(&vec![b'a'; size]));
-            let result = read_pipe(read, Instant::now() + DEADLINE);
+            let result = read_pipe(read, Instant::now() + DEADLINE, MAX_BYTES);
             handle.join().unwrap().unwrap();
             if size == MAX_BYTES {
                 assert_eq!(result.ok().unwrap().0.len(), size);
@@ -560,7 +578,7 @@ mod tests {
             .write_all(b"prefix which must not be accepted")
             .unwrap();
         assert!(matches!(
-            read_pipe(read, Instant::now() + Duration::from_millis(20)),
+            read_pipe(read, Instant::now() + Duration::from_millis(20), MAX_BYTES),
             Err(ClipboardError::CaptureFailed { .. })
         ));
     }

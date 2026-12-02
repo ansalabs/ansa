@@ -31,9 +31,8 @@
 //!   on a timer and forward OS lock events to [`ClipboardService::lock`].
 //! * Pause and private mode are session state, exactly as in the store. Persist
 //!   the user's choice in settings and re-apply it after opening.
-//! * Only text rows can be inserted through the text-only `PasteTarget` path.
-//!   File-list rows can be previewed and searched; file-list copy/insertion is
-//!   not implemented in this slice.
+//! * Only text rows can be inserted through `PasteTarget`. The desktop host
+//!   uses the native replay adapter for copying images and file lists.
 
 use std::path::Path;
 

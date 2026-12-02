@@ -122,14 +122,54 @@ pub use service::{
 #[doc(hidden)]
 pub use store::MemorySealBackend;
 pub use store::{
-    CaptureRecord, CaptureReport, ClipboardStore, DecryptedItem, SealBackend, StoreState,
-    VaultBackend,
+    CaptureRecord, CaptureReport, ClipboardStore, DecryptedItem, NativeCaptureRequest, SealBackend,
+    StoreState, VaultBackend,
 };
 #[cfg(windows)]
 pub use windows::{
     ClipboardWatcher, clipboard_source_icon, foreground_is_snipping_tool, is_snipping_tool_source,
-    snipping_tool_source, write_clipboard_image, write_clipboard_text,
+    snipping_tool_source, write_clipboard_files, write_clipboard_image, write_clipboard_text,
 };
+
+/// Replay a supported history representation through the current native clipboard.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn write_clipboard_content(content: &ClipboardContent) -> Result<(), ClipboardError> {
+    #[cfg(target_os = "macos")]
+    return macos::write(content);
+    #[cfg(target_os = "linux")]
+    return linux::write(content);
+}
+
+/// Publish a selection and return its verified X11 owning window for
+/// checked paste dispatch. The ID is scoped to the current X server.
+#[cfg(target_os = "linux")]
+pub fn write_x11_clipboard_for_paste(
+    content: &ClipboardContent,
+    target: u32,
+) -> Result<X11PasteSelection, ClipboardError> {
+    linux::write_x11(content, target)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct X11PasteSelection {
+    owner: u32,
+    dispatched: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+impl X11PasteSelection {
+    pub fn owner(&self) -> u32 {
+        self.owner
+    }
+
+    /// Enable restoration after the destination requests the snippet.
+    /// Call while the X server is still fenced for checked paste dispatch.
+    pub fn mark_dispatched(&self) {
+        self.dispatched
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 pub use windows::{
     MAX_FILES, MAX_HDROP_UNITS, MAX_OPEN_ATTEMPTS, MAX_PATH_UNITS, MAX_TEXT_BYTES,
     OPEN_RETRY_DELAY_MS,

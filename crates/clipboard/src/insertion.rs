@@ -330,6 +330,8 @@ pub enum InsertionOutcome {
         /// Clipboard sequence after the copy.
         sequence: u64,
     },
+    /// Another owner replaced the intended content before paste dispatch.
+    ClipboardConflict,
 }
 
 impl InsertionOutcome {
@@ -342,6 +344,7 @@ impl InsertionOutcome {
             Self::CopyFallback { .. } => "copy-fallback",
             Self::Denied { .. } => "denied",
             Self::Unverified { .. } => "unverified",
+            Self::ClipboardConflict => "clipboard-conflict",
         }
     }
 
@@ -354,6 +357,7 @@ impl InsertionOutcome {
             | Self::CopyFallback { .. }
             | Self::Unverified { .. } => true,
             Self::Denied { copied, .. } => *copied,
+            Self::ClipboardConflict => false,
         }
     }
 
@@ -377,6 +381,13 @@ pub fn execute_insertion(
     policy: InsertionPolicy,
     config: InsertionConfig,
 ) -> InsertionOutcome {
+    static INSERTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_operation) = INSERTION.lock() else {
+        return InsertionOutcome::Denied {
+            reason: "ANSA clipboard insertion is unavailable".to_owned(),
+            copied: false,
+        };
+    };
     let sequence = match host.write_clipboard(content) {
         Ok(sequence) => sequence,
         Err(error) => {
@@ -389,11 +400,8 @@ pub fn execute_insertion(
     // `Unknown` here is not permission to inject. The automatic path checks
     // ownership again immediately before input and requires `Ours`; copy-only
     // never injects and still reports the successful write.
-    if host.clipboard_owner() == ClipboardOwner::Other {
-        return InsertionOutcome::Denied {
-            reason: "another application took clipboard ownership during the copy".to_owned(),
-            copied: false,
-        };
+    if clipboard_replaced(host, sequence) {
+        return InsertionOutcome::ClipboardConflict;
     }
 
     if policy == InsertionPolicy::CopyOnly {
@@ -465,16 +473,14 @@ pub fn execute_insertion(
     // user copy during the final target observation must still win, and the
     // launcher never restores its older value.
     if host.clipboard_sequence() != sequence {
-        return fallback(sequence, "the clipboard changed before insertion");
+        return InsertionOutcome::ClipboardConflict;
     }
     // Unobservable ownership is not proof of ours. Only `Ours` permits input:
     // `Unknown` could mean another process replaced the clipboard between the
     // write and this check, and injecting would paste unintended content.
     match host.clipboard_owner() {
         ClipboardOwner::Ours => {}
-        ClipboardOwner::Other => {
-            return fallback(sequence, "clipboard ownership changed before insertion");
-        }
+        ClipboardOwner::Other => return InsertionOutcome::ClipboardConflict,
         ClipboardOwner::Unknown => {
             return fallback(
                 sequence,
@@ -488,7 +494,12 @@ pub fn execute_insertion(
         PasteAttempt::Unsupported => {
             return fallback(sequence, "input injection is not supported by this host");
         }
-        PasteAttempt::Failed => return fallback(sequence, "paste input could not be sent"),
+        PasteAttempt::Failed => {
+            if clipboard_replaced(host, sequence) {
+                return InsertionOutcome::ClipboardConflict;
+            }
+            return fallback(sequence, "paste input could not be sent");
+        }
     }
 
     match host.observe_insertion(target, content) {
@@ -501,6 +512,12 @@ pub fn execute_insertion(
             sequence,
         },
     }
+}
+
+fn clipboard_replaced(host: &mut dyn InsertionHost, sequence: u64) -> bool {
+    let current = host.clipboard_sequence();
+    (current != 0 && sequence != 0 && current != sequence)
+        || host.clipboard_owner() == ClipboardOwner::Other
 }
 
 fn fallback(sequence: u64, reason: &str) -> InsertionOutcome {
@@ -840,7 +857,8 @@ mod tests {
         host.observed.foreground = false;
         host.bump_sequence_on_focus = true;
         let outcome = run(&mut host, InsertionPolicy::Automatic, enabled());
-        assert!(matches!(outcome, InsertionOutcome::CopyFallback { .. }));
+        assert_eq!(outcome, InsertionOutcome::ClipboardConflict);
+        assert!(!outcome.copied());
         assert_eq!(host.writes, 1, "the launcher must not restore its value");
         assert_eq!(host.paste_attempts, 0);
     }
@@ -855,7 +873,7 @@ mod tests {
             configure(&mut host);
             let outcome = run(&mut host, InsertionPolicy::Automatic, enabled());
             assert!(
-                matches!(outcome, InsertionOutcome::CopyFallback { .. }),
+                matches!(outcome, InsertionOutcome::ClipboardConflict),
                 "unexpected outcome: {outcome:?}"
             );
             assert_eq!(
@@ -957,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_write_failure_and_foreign_ownership_are_denied() {
+    fn clipboard_write_failure_and_foreign_ownership_have_distinct_outcomes() {
         let mut host = FakeHost::new();
         host.write_fails = true;
         let outcome = run(&mut host, InsertionPolicy::CopyOnly, enabled());
@@ -970,10 +988,8 @@ mod tests {
         let mut host = FakeHost::new();
         host.owner = ClipboardOwner::Other;
         let outcome = run(&mut host, InsertionPolicy::CopyOnly, enabled());
-        assert!(matches!(
-            outcome,
-            InsertionOutcome::Denied { copied: false, .. }
-        ));
+        assert_eq!(outcome, InsertionOutcome::ClipboardConflict);
+        assert!(!outcome.copied());
     }
 
     #[test]
