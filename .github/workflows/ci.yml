@@ -35,8 +35,12 @@ jobs:
     timeout-minutes: 10
     strategy:
       fail-fast: false
+      # This validator is platform-neutral; Windows and Linux cover its path
+      # and encoding branches. The native macOS test job below still runs the
+      # desktop build and fixtures, so scarce arm64 capacity is not spent on a
+      # duplicate Python pass.
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
         with:
