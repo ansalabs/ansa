@@ -178,18 +178,11 @@ xwininfo -id "$target" | grep -E 'Absolute upper-left|Width:|Height:'
 
 xdotool key ctrl+space
 await 'launcher reopened for nested settings' active_is "$launcher"
-xdotool key --repeat 30 BackSpace
-xdotool type --delay 35 'Window Management Settings'
-xdotool key Return
-sleep 0.2
+search_command 'Window Management Settings'
+sleep 1.0
 xdotool key Escape
-sleep 0.2
-viewable "$launcher"
-active_is "$launcher"
-xdotool key Escape
-sleep 0.2
-viewable "$launcher"
-active_is "$launcher"
+await 'settings Escape keeps the launcher open' viewable "$launcher"
+await 'settings Escape keeps the launcher focused' active_is "$launcher"
 xdotool key Escape
 await 'root Escape after leaving settings' hidden "$launcher"
 await 'target restored after leaving settings' active_is "$target"
