@@ -40,7 +40,6 @@ mod dispatch;
 mod feature_mode;
 mod input;
 mod launcher_view;
-mod link_preview;
 mod navigation;
 mod result_presentation;
 mod script_surface;
@@ -88,5 +87,4 @@ actions!(
 mod smoke;
 #[cfg(windows)]
 mod window_editor;
-#[cfg(windows)]
 mod window_surface;

@@ -1,5 +1,11 @@
-use ansa_platform_api::window::management::{self, Operation, Target};
-use gpui::{AnyElement, Div, FontWeight};
+use ansa_platform_api::window::management::Operation;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use ansa_platform_api::window::management::Region;
+#[cfg(windows)]
+use ansa_platform_api::window::management::{self, Target};
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use gpui::AnyElement;
+use gpui::{Div, FontWeight};
 
 use crate::feature_mode::FeatureMode;
 use crate::result_presentation::window_glyph;
@@ -8,21 +14,47 @@ use crate::visual::{self, Palette};
 use crate::*;
 
 #[derive(Clone, Copy, Debug)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) enum MenuAction {
     Apply(Operation),
     Layouts,
     Displays,
+    #[cfg(target_os = "linux")]
+    Workspaces,
+    #[cfg(target_os = "linux")]
+    SwitchWorkspaces,
+    #[cfg(target_os = "linux")]
+    SwitchWorkspace(ansa_platform_api::window::management::X11WorkspaceSelection),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Grid,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    SaveGrid,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    SetPreference(WindowPreference),
+    #[cfg(windows)]
     Configure,
+    #[cfg(windows)]
     Favorite,
+    #[cfg(windows)]
     Settings,
+    #[cfg(windows)]
     Duplicate,
+    #[cfg(windows)]
     RunCommand,
+    #[cfg(windows)]
     Geometry(bool),
 }
 
 #[derive(Debug)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) struct WindowMenu {
+    #[cfg(windows)]
     pub(crate) target: Option<Target>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) target: Option<crate::feature_mode::UnixWindowTarget>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) grid: Option<GridSelection>,
+    #[cfg(windows)]
     pub(crate) command: Option<String>,
     pub(crate) title: String,
     pub(crate) selected: usize,
@@ -30,6 +62,227 @@ pub(crate) struct WindowMenu {
     pub(crate) items: Vec<(String, MenuAction)>,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl WindowMenu {
+    pub(crate) fn unix(
+        target: crate::feature_mode::UnixWindowTarget,
+        title: String,
+        ids: &[&str],
+    ) -> Self {
+        let mut items = vec![("Focus Window".into(), MenuAction::Apply(Operation::Focus))];
+        if !ids.is_empty() {
+            items.push(("Apply Window Layout…".into(), MenuAction::Layouts));
+            items.push(("Move to Display…".into(), MenuAction::Displays));
+        }
+        if ids.contains(&"left-half") {
+            items.push(("Window Grid…".into(), MenuAction::Grid));
+        }
+        #[cfg(target_os = "linux")]
+        if ids.contains(&"move-to-workspace") {
+            items.push(("Move Window to Workspace…".into(), MenuAction::Workspaces));
+        }
+        #[cfg(target_os = "linux")]
+        if ids.contains(&"switch-workspace") {
+            use ansa_platform_api::window::management::X11WorkspaceSelection::Step;
+            items.extend([
+                ("Switch to Workspace…".into(), MenuAction::SwitchWorkspaces),
+                (
+                    "Next Workspace".into(),
+                    MenuAction::SwitchWorkspace(Step(1)),
+                ),
+                (
+                    "Previous Workspace".into(),
+                    MenuAction::SwitchWorkspace(Step(-1)),
+                ),
+            ]);
+        }
+        for id in [
+            "maximize",
+            "minimize",
+            "restore",
+            "center",
+            "undo",
+            "topmost",
+            "fullscreen",
+            "next-workspace",
+            "previous-workspace",
+            "close",
+        ] {
+            if ids.contains(&id)
+                && let Some(definition) = ansa_platform_api::window::management::command(id)
+            {
+                items.push((
+                    definition.title.into(),
+                    MenuAction::Apply(definition.operation),
+                ));
+            }
+        }
+        Self {
+            target: Some(target),
+            grid: None,
+            title,
+            selected: 0,
+            scroll: gpui::ScrollHandle::new(),
+            items,
+        }
+    }
+
+    pub(crate) fn unix_settings(settings: &ansa_alpha::window_settings::WindowSettings) -> Self {
+        use WindowPreference::*;
+        let toggles = [
+            ("Cycle Fractions", settings.cycle_fractions, CycleFractions),
+            ("Cycle Displays", settings.cycle_displays, CycleDisplays),
+            (
+                "Scale Across Displays",
+                settings.scale_on_display,
+                ScaleDisplays,
+            ),
+        ];
+        let mut items = toggles
+            .into_iter()
+            .map(|(name, enabled, preference)| {
+                let action = if enabled { "Turn Off" } else { "Turn On" };
+                (
+                    format!("{action} {name}"),
+                    MenuAction::SetPreference(preference),
+                )
+            })
+            .collect::<Vec<_>>();
+        items.push((
+            "Disable Window Gaps".into(),
+            MenuAction::SetPreference(Gaps(0)),
+        ));
+        for size in [4, 8, 16, 24] {
+            items.push((
+                format!("Set Window Gaps to {size} px"),
+                MenuAction::SetPreference(Gaps(size)),
+            ));
+        }
+        let gaps = if settings.gaps_enabled {
+            let [horizontal, vertical, edge_x, edge_y] = settings.gaps;
+            format!("Gaps {horizontal}/{vertical} · Edges {edge_x}/{edge_y} px")
+        } else {
+            "Gaps Off".into()
+        };
+        Self {
+            target: None,
+            grid: None,
+            title: format!("Window Settings · {gaps}"),
+            selected: 0,
+            scroll: gpui::ScrollHandle::new(),
+            items,
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WindowPreference {
+    CycleFractions,
+    CycleDisplays,
+    ScaleDisplays,
+    Gaps(u16),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl WindowPreference {
+    pub(crate) fn apply(self, settings: &mut ansa_alpha::window_settings::WindowSettings) {
+        match self {
+            Self::CycleFractions => {
+                settings.cycle_fractions = !settings.cycle_fractions;
+                if settings.cycle_fractions {
+                    settings.cycle_displays = false;
+                }
+            }
+            Self::CycleDisplays => {
+                settings.cycle_displays = !settings.cycle_displays;
+                if settings.cycle_displays {
+                    settings.cycle_fractions = false;
+                }
+            }
+            Self::ScaleDisplays => settings.scale_on_display = !settings.scale_on_display,
+            Self::Gaps(pixels) => {
+                settings.gaps_enabled = pixels != 0;
+                if settings.gaps_enabled {
+                    settings.gaps = [pixels; 4];
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GridSelection {
+    pub(crate) anchor: [u8; 2],
+    pub(crate) cursor: [u8; 2],
+    pub(crate) extending: bool,
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+impl GridSelection {
+    pub(crate) fn select(&mut self, cell: [u8; 2]) {
+        self.cursor = cell;
+        if !self.extending {
+            self.anchor = cell;
+        }
+        self.extending = !self.extending;
+    }
+
+    pub(crate) fn region(self) -> Region {
+        let [ax, ay] = self.anchor;
+        let [x, y] = self.cursor;
+        Region::from_edges([
+            ax.min(x) * 20,
+            ay.min(y) * 30,
+            (ax.max(x) + 1) * 20,
+            (ay.max(y) + 1) * 30,
+        ])
+        .expect("bounded window grid coordinates")
+    }
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) fn grid_cells(
+    active: Option<[u8; 4]>,
+    palette: Palette,
+    cx: &mut Context<Launcher>,
+    select: fn(&mut Launcher, [u8; 2], &mut Window, &mut Context<Launcher>),
+) -> Div {
+    div().flex().flex_col().gap_1().children(
+        (0..4u8)
+            .map(|y| {
+                div().flex().gap_1().children(
+                    (0..6u8)
+                        .map(|x| {
+                            let selected = active.is_some_and(|[l, t, r, b]| {
+                                x * 20 >= l && (x + 1) * 20 <= r && y * 30 >= t && (y + 1) * 30 <= b
+                            });
+                            div()
+                                .id(("grid-cell", usize::from(y * 6 + x)))
+                                .size(px(20.))
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(palette.line)
+                                .bg(if selected {
+                                    palette.accent_text.opacity(0.55)
+                                } else {
+                                    palette.theme.surface
+                                })
+                                .hover(|el| el.border_color(palette.accent_text))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    select(this, [x, y], window, cx)
+                                }))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[cfg(windows)]
 impl WindowMenu {
     pub(crate) fn new(target: Option<Target>, title: String) -> Self {
         let items = [
@@ -239,7 +492,7 @@ pub(crate) fn body(
                 .px_2()
                 .pb_2()
                 .when(mode.rows().is_empty(), |el| {
-                    let message = if mode.query().is_empty() && !mode.catalog {
+                    let message = if mode.query().is_empty() {
                         mode.status()
                     } else {
                         "No matching results"
@@ -266,6 +519,7 @@ fn heading(title: impl Into<SharedString>, palette: Palette) -> Div {
         .child(title.into())
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn panel(
     launcher: &Launcher,
     menu: &WindowMenu,
@@ -273,6 +527,27 @@ pub(crate) fn panel(
     cx: &mut Context<Launcher>,
 ) -> AnyElement {
     let rows = launcher.window_menu_items();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let grid = menu.grid.map(|grid| {
+        div()
+            .px_2()
+            .py_2()
+            .child(grid_cells(
+                Some(grid.region().edges()),
+                palette,
+                cx,
+                Launcher::select_unix_grid_cell,
+            ))
+            .child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(palette.subtle)
+                    .child("Click two corners, then Apply Grid."),
+            )
+    });
+    #[cfg(windows)]
+    let grid = None::<Div>;
     gpui::deferred(
         div()
             .id("window-action-popover")
@@ -288,6 +563,7 @@ pub(crate) fn panel(
             .occlude()
             .p_1()
             .child(heading(menu.title.clone(), palette))
+            .when_some(grid, |el, grid| el.child(grid))
             .child(
                 div()
                     .h(px(35.))
@@ -325,17 +601,38 @@ pub(crate) fn panel(
                                     MenuAction::Layouts => {
                                         visual::tile(Icon::WindowLayout, 24., palette)
                                     }
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    MenuAction::Grid => {
+                                        visual::tile(Icon::WindowLayout, 24., palette)
+                                    }
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    MenuAction::SaveGrid => visual::tile(Icon::Copy, 24., palette),
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    MenuAction::SetPreference(_) => {
+                                        visual::tile(Icon::Settings, 24., palette)
+                                    }
                                     MenuAction::Displays => {
                                         visual::tile(Icon::WindowDisplay, 24., palette)
                                     }
+                                    #[cfg(target_os = "linux")]
+                                    MenuAction::Workspaces
+                                    | MenuAction::SwitchWorkspaces
+                                    | MenuAction::SwitchWorkspace(_) => {
+                                        visual::tile(Icon::WindowMove, 24., palette)
+                                    }
+                                    #[cfg(windows)]
                                     MenuAction::Configure | MenuAction::Settings => {
                                         visual::tile(Icon::Settings, 24., palette)
                                     }
+                                    #[cfg(windows)]
                                     MenuAction::Favorite => visual::tile(Icon::Pin, 24., palette),
+                                    #[cfg(windows)]
                                     MenuAction::Duplicate => visual::tile(Icon::Copy, 24., palette),
+                                    #[cfg(windows)]
                                     MenuAction::Geometry(_) => {
                                         visual::tile(Icon::WindowMove, 24., palette)
                                     }
+                                    #[cfg(windows)]
                                     MenuAction::RunCommand => {
                                         visual::tile(Icon::Play, 24., palette)
                                     }

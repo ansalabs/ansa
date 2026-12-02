@@ -7,8 +7,8 @@
 use crate::feature_mode::{FeatureMode, MAX_CLIPBOARD_PREVIEW_CHARS};
 use crate::launcher_view::empty_state;
 use crate::views::clipboard::{
-    ClipboardKind, ClipboardPreview, ClipboardRow, ClipboardTypeFilter, ImagePreview,
-    LinkPreviewStatus, copied_label, day_label,
+    ClipboardKind, ClipboardPreview, ClipboardRow, ClipboardTypeFilter, ImagePreview, copied_label,
+    day_label,
 };
 use crate::visual::tile;
 use crate::*;
@@ -23,6 +23,9 @@ fn type_icon(kind: ClipboardKind) -> Icon {
         ClipboardKind::Image => {
             result_presentation::feature(ansa_domain::SearchRole::ClipboardImage).glyph
         }
+        ClipboardKind::Files => {
+            result_presentation::feature(ansa_domain::SearchRole::ClipboardFiles).glyph
+        }
     }
 }
 
@@ -31,13 +34,12 @@ fn type_label(kind: ClipboardKind) -> &'static str {
 }
 
 fn link_domain(url: &str) -> String {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    rest.split(['/', '?', '#'])
-        .next()
-        .unwrap_or(rest)
+    let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = authority.split(['/', '?', '#']).next().unwrap_or("");
+    // Display the destination, omitting URL user info.
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
         .to_owned()
 }
 
@@ -128,6 +130,7 @@ pub(crate) fn header_dropdown(
                 ClipboardTypeFilter::Text,
                 ClipboardTypeFilter::Link,
                 ClipboardTypeFilter::Image,
+                ClipboardTypeFilter::Files,
             ]
             .into_iter()
             .map(|candidate| {
@@ -182,12 +185,11 @@ pub(crate) fn body(
     let preview = mode.preview().cloned();
     let filter = mode.type_filter();
     let empty_hint = match filter {
-        ClipboardTypeFilter::All => "Copy text in another application to start history.",
+        ClipboardTypeFilter::All => "Copy something in another application to start history.",
         ClipboardTypeFilter::Text => "No text entries yet.",
         ClipboardTypeFilter::Link => "No HTTP(S) link entries yet.",
-        ClipboardTypeFilter::Image => {
-            "Image capture is not implemented in this build. Only text entries can be recorded."
-        }
+        ClipboardTypeFilter::Image => "No compatible image entries yet.",
+        ClipboardTypeFilter::Files => "No local file selections yet.",
     };
 
     let list = div()
@@ -259,6 +261,7 @@ pub(crate) fn body(
         empty_state(
             match filter {
                 ClipboardTypeFilter::Image => Icon::Image,
+                ClipboardTypeFilter::Files => Icon::ClipboardFile,
                 ClipboardTypeFilter::Link => Icon::Link,
                 _ => result_presentation::feature(ansa_domain::SearchRole::ClipboardHistory).glyph,
             },
@@ -326,7 +329,7 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
             );
     };
     let content: AnyElement = match preview.kind {
-        ClipboardKind::Text => div()
+        ClipboardKind::Text | ClipboardKind::Files => div()
             .id("clipboard-text-preview")
             .flex_1()
             .min_h_0()
@@ -345,52 +348,6 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .clone()
                 .unwrap_or_else(|| preview.text.lines().next().unwrap_or_default().to_owned());
             let domain = link_domain(&url);
-            let path = url
-                .split_once(&domain)
-                .map(|(_, rest)| rest.to_owned())
-                .unwrap_or_default();
-            let link = preview.link.as_ref();
-            let title = link
-                .and_then(|link| link.title.clone())
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| domain.clone());
-            let description = link.and_then(|link| link.description.clone());
-            let site_name = link.and_then(|link| link.site_name.clone());
-            let banner_size = link.and_then(|link| link.image.as_ref()).map(|image| {
-                let aspect = image.width.max(1) as f32 / image.height.max(1) as f32;
-                let height = 240.0_f32.min(470.0 / aspect);
-                (height * aspect, height)
-            });
-            let banner = link
-                .and_then(|link| link.image.as_ref())
-                .zip(banner_size)
-                .map(|(image, (width, height))| {
-                    div().w(px(width)).h(px(height)).overflow_hidden().child(
-                        img(image.source.clone())
-                            .size_full()
-                            .rounded(px(10.))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                });
-            let has_banner = banner.is_some();
-            let card_width = banner_size.map_or(448.0, |(width, _)| width);
-            let badge = link
-                .and_then(|link| link.favicon.as_ref())
-                .map(|image| {
-                    img(image.source.clone())
-                        .size(px(40.))
-                        .rounded(px(8.))
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element()
-                })
-                .unwrap_or_else(|| tile(Icon::Link, 40., palette).into_any_element());
-            let status = match link.map(|link| &link.status) {
-                Some(LinkPreviewStatus::Loading) => Some("Loading preview…".to_owned()),
-                Some(LinkPreviewStatus::Failed(reason)) => {
-                    Some(format!("Preview unavailable: {reason}"))
-                }
-                _ => None,
-            };
             div()
                 .id("clipboard-link-preview")
                 .flex_1()
@@ -404,84 +361,43 @@ fn preview_pane(preview: Option<&ClipboardPreview>, palette: Palette) -> Div {
                 .justify_center()
                 .child(
                     div()
-                        .w(px(card_width))
+                        .w_full()
+                        .max_w(px(448.))
                         .rounded(px(12.))
                         .overflow_hidden()
-                        .when(!has_banner, |el| {
-                            el.bg(theme.surface).border_1().border_color(theme.border)
-                        })
-                        .when_some(banner, |el, banner| el.child(banner))
-                        .when(!has_banner, |el| {
-                            el.child(
-                                div()
-                                    .w_full()
-                                    .h(px(72.))
-                                    .bg(gpui::linear_gradient(
-                                        135.,
-                                        gpui::linear_color_stop(theme.accent.opacity(0.35), 0.),
-                                        gpui::linear_color_stop(theme.surface_raised, 1.),
-                                    ))
-                                    .flex()
-                                    .items_end()
-                                    .px_4()
-                                    .pb_3()
-                                    .child(badge),
-                            )
-                        })
-                        .when(!has_banner, |el| {
-                            el.child(
-                                div()
-                                    .p_3()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .when_some(site_name, |el, name| {
-                                        el.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_text)
-                                                .child(name),
-                                        )
-                                    })
-                                    .child(div().text_size(px(20.)).truncate().child(title))
-                                    .when_some(description, |el, description| {
-                                        el.child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_text)
-                                                .line_height(px(18.))
-                                                .max_h(px(36.))
-                                                .overflow_hidden()
-                                                .child(description),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .mt_1()
-                                            .text_xs()
-                                            .text_color(theme.muted_text)
-                                            .truncate()
-                                            .child(if path.is_empty() {
-                                                url.clone()
-                                            } else {
-                                                format!("{domain}{path}")
-                                            }),
-                                    )
-                                    .when_some(status, |el, status| {
-                                        el.child(
-                                            div()
-                                                .mt_1()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .text_xs()
-                                                .text_color(theme.muted_text)
-                                                .child(icon(Icon::Info, 12., palette.subtle))
-                                                .child(status),
-                                        )
-                                    }),
-                            )
-                        }),
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(72.))
+                                .bg(gpui::linear_gradient(
+                                    135.,
+                                    gpui::linear_color_stop(theme.accent.opacity(0.35), 0.),
+                                    gpui::linear_color_stop(theme.surface_raised, 1.),
+                                ))
+                                .flex()
+                                .items_end()
+                                .px_4()
+                                .pb_3()
+                                .child(tile(Icon::Link, 40., palette)),
+                        )
+                        .child(
+                            div()
+                                .p_3()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_size(px(20.)).truncate().child(domain))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_text)
+                                        .truncate()
+                                        .child(url),
+                                ),
+                        ),
                 )
                 .into_any_element()
         }

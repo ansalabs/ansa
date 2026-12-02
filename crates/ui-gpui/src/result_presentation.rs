@@ -5,6 +5,8 @@ use ansa_domain::{BuiltinCommand, Command, CommandKind, SearchRole};
 use crate::visual::Icon;
 use ansa_platform_api::window::management::{self, Operation};
 
+const NATIVE_CLIPBOARD_REPLAY: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
+
 pub(crate) struct Presentation {
     pub glyph: Icon,
     pub category: &'static str,
@@ -77,9 +79,13 @@ pub(crate) fn feature(role: SearchRole) -> Presentation {
         SearchRole::ClipboardImage => (
             Icon::ClipboardImage,
             "Clipboard",
-            cfg!(windows).then_some("Copy Image"),
+            NATIVE_CLIPBOARD_REPLAY.then_some("Copy Image"),
         ),
-        SearchRole::ClipboardFiles => (Icon::ClipboardFile, "Clipboard", None),
+        SearchRole::ClipboardFiles => (
+            Icon::ClipboardFile,
+            "Clipboard",
+            NATIVE_CLIPBOARD_REPLAY.then_some("Copy Files"),
+        ),
         SearchRole::Snippets => (Icon::Documents, "Command", Some("Open Snippets")),
         SearchRole::Snippet => (Icon::Doc, "Snippet", Some("Insert Snippet")),
         SearchRole::Scripts => (Icon::Terminal, "Command", Some("Open Scripts")),
@@ -106,6 +112,7 @@ pub(crate) fn window_glyph(operation: Operation) -> Icon {
         Restore | Undo | ToggleMaximize => Icon::WindowRestore,
         Close => Icon::WindowClose,
         ToggleTopmost => Icon::Pin,
+        ToggleFullscreen => Icon::WindowLayout,
         DisplayStep(step) if step < 0 => Icon::WindowDisplayPrevious,
         DisplayStep(_) | Display(_) => Icon::WindowDisplay,
         Focus | FocusStep { .. } => Icon::Windows,
@@ -117,8 +124,8 @@ pub(crate) fn window_glyph(operation: Operation) -> Icon {
 pub(crate) fn copy_action(command: &Command) -> Option<&'static str> {
     match command.search_role {
         SearchRole::ClipboardText => Some("Copy Text"),
-        SearchRole::ClipboardImage => cfg!(windows).then_some("Copy Image"),
-        SearchRole::ClipboardFiles => None,
+        SearchRole::ClipboardImage => NATIVE_CLIPBOARD_REPLAY.then_some("Copy Image"),
+        SearchRole::ClipboardFiles => NATIVE_CLIPBOARD_REPLAY.then_some("Copy Files"),
         SearchRole::Snippet => Some("Copy Snippet"),
         _ => Some(match &command.kind {
             CommandKind::Application { .. } => "Copy Path",

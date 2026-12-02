@@ -9,6 +9,8 @@ use ansa_platform_api::{
     hotkey::{HotkeyBinding, HotkeyError, HotkeyRegistration, HotkeyStatus},
 };
 use gpui::{App, Context, Focusable, Window, WindowHandle};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::{Launcher, compat};
@@ -17,6 +19,8 @@ pub(crate) struct NativeHost {
     pub(crate) lifecycle: HostLifecycle,
     registration: Option<HotkeyRegistration>,
     registration_error: Option<HotkeyError>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) window_shortcuts: BTreeMap<String, HotkeyRegistration>,
     focus: Option<FocusOutcome>,
     focus_request: u64,
     position: PositionOutcome,
@@ -29,6 +33,8 @@ impl NativeHost {
             lifecycle,
             registration: None,
             registration_error: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            window_shortcuts: BTreeMap::new(),
             focus: None,
             focus_request: 0,
             position: lifecycle.positioning(),
@@ -116,8 +122,13 @@ impl NativeHost {
             PositionOutcome::Unsupported(reason) | PositionOutcome::Degraded(reason) => reason,
             PositionOutcome::Skipped => "no native placement result",
         };
+        let dismissal = if backend == HostBackend::X11 {
+            "Root Escape dismisses the launcher and checks focus return to the captured window."
+        } else {
+            "Verified focus restoration is unavailable on this desktop."
+        };
         format!(
-            "{} · {route}. Focus: {focus}. Placement: {position}. Use the desktop window if summon is unavailable. Shortcut editing and verified focus restoration are not wired on this desktop.",
+            "{} · {route}. Focus: {focus}. Placement: {position}. {dismissal} Use the desktop window if summon is unavailable.",
             backend.label(),
         )
     }
@@ -138,12 +149,19 @@ impl NativeHost {
         )
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn clear_focus(&mut self) {
         self.focus_request = self.focus_request.wrapping_add(1);
         self.focus = None;
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn x11_state(&self) -> Result<(bool, bool), String> {
+        self.lifecycle
+            .x11_launcher_state(crate::shell::LAUNCHER_APP_ID)
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn is_focused(&self, window: &Window) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -195,12 +213,18 @@ fn request_focus(
     this.native_host.focus_request = this.native_host.focus_request.wrapping_add(1);
     this.native_host.focus = None;
     window.activate_window();
-    let focus = if this.setup.is_some() {
-        this.setup_focus.clone()
+    if this.setup.is_some() {
+        compat::focus(window, &this.setup_focus, cx);
     } else {
-        this.input.focus_handle(cx)
-    };
-    compat::focus(window, &focus, cx);
+        #[cfg(target_os = "linux")]
+        if let Some(form) = this.local.form.as_ref() {
+            compat::focus(window, &this.form_inputs[form.focus].focus_handle(cx), cx);
+        } else {
+            this.focus_feature_search(window, cx);
+        }
+        #[cfg(not(target_os = "linux"))]
+        compat::focus(window, &this.input.focus_handle(cx), cx);
+    }
     cx.notify();
     Some(this.native_host.focus_request)
 }
@@ -212,11 +236,17 @@ async fn observe_focus(handle: WindowHandle<Launcher>, request: u64, cx: &mut gp
         cx.background_executor()
             .timer(Duration::from_millis(75))
             .await;
-        let done = handle.update(cx, |this, window, cx| {
+        let done = handle.update(cx, |this, _window, cx| {
             if this.native_host.focus_request != request {
                 return true;
             }
-            let active = this.native_host.is_focused(window);
+            #[cfg(target_os = "linux")]
+            let active = this.native_host.x11_state().is_ok_and(|(visible, active)| {
+                this.visible = visible;
+                active
+            });
+            #[cfg(not(target_os = "linux"))]
+            let active = this.native_host.is_focused(_window);
             if active || attempt == 4 {
                 let outcome = this.native_host.lifecycle.focus_outcome(true, active);
                 this.native_host.focus = Some(outcome);
@@ -260,20 +290,56 @@ pub(crate) fn install_summon(cx: &mut App, handle: WindowHandle<Launcher>) {
             if captured_at.elapsed() > Duration::from_secs(1) {
                 continue;
             }
+            #[cfg(target_os = "linux")]
+            let placement = cx
+                .background_executor()
+                .spawn(async {
+                    use ansa_platform_api::window::management::{
+                        capture_x11_placement_target, x11_command_ids,
+                    };
+                    (
+                        capture_x11_placement_target().ok().flatten(),
+                        x11_command_ids().unwrap_or_default(),
+                    )
+                })
+                .await;
             let request = handle.update(cx, |this, window, cx| {
-                if !this
-                    .native_host
-                    .registration
-                    .as_ref()
-                    .is_some_and(|host| host.accepts(event))
+                if captured_at.elapsed() > Duration::from_secs(1)
+                    || !this
+                        .native_host
+                        .registration
+                        .as_ref()
+                        .is_some_and(|host| host.accepts(event))
                 {
                     return None;
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if let Ok((visible, active)) = this.native_host.x11_state() {
+                        this.visible = visible;
+                        if active {
+                            this.dismiss(true, window, cx);
+                            return None;
+                        }
+                        if let Err(error) = this
+                            .native_host
+                            .lifecycle
+                            .x11_launcher_follow_workspace(crate::shell::LAUNCHER_APP_ID)
+                        {
+                            this.status = format!("Cannot summon ANSA on this workspace: {error}");
+                            cx.notify();
+                            return None;
+                        }
+                    }
+                    this.remember_x11_placement_target(placement.0, placement.1, cx);
                 }
                 #[cfg(target_os = "macos")]
                 if this.visible && this.native_host.is_focused(window) {
                     this.dismiss(true, window, cx);
                     return None;
                 }
+                #[cfg(target_os = "macos")]
+                this.remember_macos_placement_target(cx);
                 request_focus(this, window, cx)
             });
             match request {
@@ -296,6 +362,8 @@ mod tests {
             lifecycle,
             registration: None,
             registration_error: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            window_shortcuts: BTreeMap::new(),
             focus: None,
             focus_request: 0,
             position: lifecycle.positioning(),
