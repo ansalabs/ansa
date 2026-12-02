@@ -157,7 +157,36 @@ pub(crate) fn launcher_state(app_id: &str) -> Result<(bool, bool), WindowError> 
     let context = placement_context()?;
     let id = launcher_id(&context, app_id)?;
     let visible = ensure_window(&context, id, id.into())?.map_state == MapState::VIEWABLE;
-    Ok((visible, visible && read_active_window(&context) == Some(id)))
+    // EWMH activation can lag the input focus that a shortcut or the window
+    // manager has already moved. Either observed route counts as focus.
+    let active = read_active_window(&context) == Some(id) || input_focus_contains(&context, id);
+    Ok((visible, visible && active))
+}
+
+fn input_focus_contains(context: &Context, id: Window) -> bool {
+    let Ok(reply) = context.conn.get_input_focus() else {
+        return false;
+    };
+    let Ok(reply) = reply.reply() else {
+        return false;
+    };
+    let mut current = reply.focus;
+    for _ in 0..16 {
+        if current == id {
+            return true;
+        }
+        if current == 0 || current == context.root {
+            return false;
+        }
+        let Ok(tree) = context.conn.query_tree(current) else {
+            return false;
+        };
+        let Ok(tree) = tree.reply() else {
+            return false;
+        };
+        current = tree.parent;
+    }
+    false
 }
 
 pub(crate) fn launcher_follow_workspace(app_id: &str) -> Result<WindowOutcome, WindowError> {

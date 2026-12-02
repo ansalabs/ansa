@@ -42,6 +42,7 @@ impl Registration {
                     return;
                 }
                 let mut down = false;
+                let mut last_press = None;
                 loop {
                     match stopped.recv_timeout(Duration::from_millis(16)) {
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
@@ -60,6 +61,7 @@ impl Registration {
                             {
                                 if !down {
                                     down = true;
+                                    last_press = Some(Instant::now());
                                     delivery.call();
                                 }
                             }
@@ -84,6 +86,18 @@ impl Registration {
                         }
                     }
                     if !mapping_changed {
+                        // A release can be lost across a focus change. Once the
+                        // press is old enough to be a real hold, ask the server
+                        // whether the key is still down; clear a stuck latch.
+                        if down
+                            && last_press.is_some_and(|pressed| {
+                                pressed.elapsed() > Duration::from_millis(250)
+                            })
+                            && !key_is_down(&connection, keycode)
+                        {
+                            down = false;
+                            last_press = None;
+                        }
                         continue;
                     }
                     // A mapping notification ends this drain early. The old
@@ -346,6 +360,18 @@ fn grab_binding(
     Ok(keycode)
 }
 
+fn key_is_down(conn: &XConnection, keycode: u8) -> bool {
+    conn.query_keymap()
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some_and(|reply| key_bitmap_contains(&reply.keys, keycode))
+}
+
+fn key_bitmap_contains(keys: &[u8; 32], keycode: u8) -> bool {
+    keys.get(usize::from(keycode) / 8)
+        .is_some_and(|byte| byte & (1u8 << (keycode % 8)) != 0)
+}
+
 fn keysym(key: Key) -> u32 {
     match key {
         Key::Character(c) => u32::from(c),
@@ -365,5 +391,20 @@ fn keysym(key: Key) -> u32 {
         Key::Down => 0xff54,
         Key::Left => 0xff51,
         Key::Right => 0xff53,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keymap_bitmap_reports_the_requested_keycode_only() {
+        let mut keys = [0u8; 32];
+        keys[9] = 0b0000_0010;
+        assert!(key_bitmap_contains(&keys, 73));
+        assert!(!key_bitmap_contains(&keys, 72));
+        assert!(!key_bitmap_contains(&keys, 74));
+        assert!(!key_bitmap_contains(&[0u8; 32], 73));
     }
 }
