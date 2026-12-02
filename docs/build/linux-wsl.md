@@ -289,6 +289,17 @@ on the new desktop. The first GUI run exposed that a workspace picker
 opened from root search did not render its focused input; the launcher
 now renders that menu on the root screen too.
 
+Two further fixture findings were fixed rather than glossed over:
+
+- “Window Management Settings” was captured by the shared `window` search
+  prefix and opened an empty window browser, and the Unix catalog never
+  published or linked that settings surface. It is now an executable root
+  command and a contextual action on macOS/X11.
+- Under Xvfb with software Vulkan, remapping the minimized launcher can stall
+  the UI for about 4.7 s before the first frame. A user-initiated summon is
+  now accepted within a bounded 6 s instead of being dropped; this remains
+  virtual-rendering evidence, not a physical-desktop latency result.
+
 ## Limits
 
 - WSLg is a fixed Weston-based compositor. Missing data-control or
