@@ -371,6 +371,11 @@ pub(crate) fn feature_prefix(query: &str) -> Option<(FeatureKind, &str)> {
         && head.eq_ignore_ascii_case("window")
     {
         let (second, filter) = rest.split_once(' ').unwrap_or((rest, ""));
+        // The settings command's title begins with the mode prefix; typing it
+        // must execute the command rather than open an empty window browser.
+        if rest.eq_ignore_ascii_case("management settings") {
+            return None;
+        }
         if second.eq_ignore_ascii_case("management") {
             return Some((FeatureKind::Windows, filter));
         }
@@ -2261,6 +2266,11 @@ impl crate::Launcher {
                     self.focus_feature_search(window, cx);
                 }
                 self.notify_collection(result.unwrap_or_else(|error| error), cx);
+                return;
+            }
+            MenuAction::WindowSettings => {
+                self.local.window_menu = None;
+                self.open_unix_window_settings(window, cx);
                 return;
             }
             MenuAction::SetPreference(preference) => {
@@ -5340,6 +5350,15 @@ mod tests {
         );
         assert_eq!(feature_prefix("windowed"), None);
         assert_eq!(feature_prefix("search snippets"), None);
+        assert_eq!(
+            feature_prefix("Window Management Settings"),
+            None,
+            "the settings command must not open an empty window browser"
+        );
+        assert_eq!(
+            feature_prefix("Window Management"),
+            Some((FeatureKind::Windows, ""))
+        );
     }
 
     #[test]

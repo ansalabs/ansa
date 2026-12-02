@@ -28,6 +28,8 @@ pub(crate) enum MenuAction {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Grid,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    WindowSettings,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     SaveGrid,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     SetPreference(WindowPreference),
@@ -73,6 +75,10 @@ impl WindowMenu {
         if !ids.is_empty() {
             items.push(("Apply Window Layout…".into(), MenuAction::Layouts));
             items.push(("Move to Display…".into(), MenuAction::Displays));
+            items.push((
+                "Window Management Settings…".into(),
+                MenuAction::WindowSettings,
+            ));
         }
         if ids.contains(&"left-half") {
             items.push(("Window Grid…".into(), MenuAction::Grid));
@@ -613,6 +619,10 @@ pub(crate) fn panel(
                                     }
                                     MenuAction::Displays => {
                                         visual::tile(Icon::WindowDisplay, 24., palette)
+                                    }
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    MenuAction::WindowSettings => {
+                                        visual::tile(Icon::Settings, 24., palette)
                                     }
                                     #[cfg(target_os = "linux")]
                                     MenuAction::Workspaces

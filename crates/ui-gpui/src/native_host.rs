@@ -274,7 +274,9 @@ pub(crate) fn open_from_desktop(cx: &mut App, handle: WindowHandle<Launcher>) {
 }
 
 pub(crate) fn install_summon(cx: &mut App, handle: WindowHandle<Launcher>) {
-    let (sender, receiver) = async_channel::bounded(1);
+    // A rapid show/hide press can arrive while the previous summon is still
+    // completing its focus observation; one slot would silently drop it.
+    let (sender, receiver) = async_channel::bounded(8);
     let registration = HotkeyRegistration::register_binding(HotkeyBinding::DEFAULT, move |event| {
         let _ = sender.try_send((Instant::now(), event));
     });
@@ -287,7 +289,10 @@ pub(crate) fn install_summon(cx: &mut App, handle: WindowHandle<Launcher>) {
     });
     cx.spawn(async move |cx| {
         while let Ok((captured_at, event)) = receiver.recv().await {
-            if captured_at.elapsed() > Duration::from_secs(1) {
+            // A remap or compositor stall can delay the next loop turn for
+            // several seconds; still act on a user-initiated summon rather
+            // than silently dropping it.
+            if captured_at.elapsed() > Duration::from_secs(6) {
                 continue;
             }
             #[cfg(target_os = "linux")]
@@ -304,7 +309,7 @@ pub(crate) fn install_summon(cx: &mut App, handle: WindowHandle<Launcher>) {
                 })
                 .await;
             let request = handle.update(cx, |this, window, cx| {
-                if captured_at.elapsed() > Duration::from_secs(1)
+                if captured_at.elapsed() > Duration::from_secs(6)
                     || !this
                         .native_host
                         .registration

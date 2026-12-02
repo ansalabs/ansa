@@ -146,6 +146,19 @@ pub fn unix_window_provider(
         commands.extend(builtin_management_commands(|definition| {
             ids.contains(&definition.id) && settings.operation(definition.id).is_some()
         }));
+        if let Ok(id) = CommandId::from_parts("window", "settings") {
+            commands.push(
+                Command::new(
+                    id,
+                    "Window Management Settings",
+                    CommandKind::Feature {
+                        namespace: "window".into(),
+                    },
+                )
+                .with_search_role(ansa_domain::SearchRole::WindowManagement)
+                .with_subtitle("Gaps, cycling and saved layouts"),
+            );
+        }
         for (id, title) in [
             ("switch-workspace", "Switch to Workspace"),
             ("switch-next-workspace", "Next Workspace"),
@@ -371,5 +384,26 @@ mod tests {
     fn an_empty_snapshot_still_exposes_the_manager() {
         let commands = window_commands(&[]);
         assert_eq!(commands.len(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_provider_publishes_settings_and_workspace_actions() {
+        let ids = [
+            "left-half",
+            "switch-workspace",
+            "switch-next-workspace",
+            "switch-previous-workspace",
+            "move-to-workspace",
+        ];
+        let provider = unix_window_provider(&[], &ids, &WindowSettings::default());
+        let titles = provider
+            .commands()
+            .iter()
+            .map(|command| command.id.local())
+            .collect::<Vec<_>>();
+        for expected in ["settings", "switch-workspace", "move-to-workspace"] {
+            assert!(titles.contains(&expected), "missing {expected}");
+        }
     }
 }

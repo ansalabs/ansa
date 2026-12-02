@@ -473,7 +473,9 @@ impl Launcher {
             window.minimize_window();
             // GPUI sends ICCCM WM_CHANGE_STATE; Openbox and other WMs
             // acknowledge it by unmapping the managed client.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            // A loaded window manager can take a moment to acknowledge the
+            // ICCCM minimize; keep the wait bounded but not racy.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
             loop {
                 (visible, _) = self.native_host.x11_state()?;
                 self.visible = visible;
