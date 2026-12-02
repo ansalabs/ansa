@@ -33,7 +33,8 @@ pub(crate) struct Launcher {
     pub(crate) native_host: native_host::NativeHost,
     #[cfg(windows)]
     pub(crate) hotkey_notice: Option<String>,
-    #[cfg(any(windows, target_os = "macos"))]
+    /// Whether the launcher is presented. Linux keeps the retained window
+    /// visible on backends that cannot observe native mapping.
     pub(crate) visible: bool,
     pub(crate) glass: bool,
     #[cfg(target_os = "macos")]
@@ -240,6 +241,14 @@ impl Launcher {
             }
         })
         .detach();
+        #[cfg(target_os = "linux")]
+        cx.observe_window_activation(window, |this, _, cx| {
+            if let Ok((visible, _)) = this.native_host.x11_state() {
+                this.visible = visible;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             input,
             action_input,
@@ -265,7 +274,6 @@ impl Launcher {
             native_host: native_host::NativeHost::new(),
             #[cfg(windows)]
             hotkey_notice: None,
-            #[cfg(any(windows, target_os = "macos"))]
             visible: true,
             // Windows enables tint only after its separate native layer attaches.
             glass: appearance.background == WindowBackgroundAppearance::Blurred,
@@ -450,9 +458,73 @@ impl Launcher {
 }
 
 impl Launcher {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn dismiss_x11(
+        &mut self,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.is_composing(cx) {
+            return Err("Finish text composition first".into());
+        }
+        let (mut visible, active) = self.native_host.x11_state()?;
+        if visible {
+            window.minimize_window();
+            // GPUI sends ICCCM WM_CHANGE_STATE; Openbox and other WMs
+            // acknowledge it by unmapping the managed client.
+            // A loaded window manager can take a moment to acknowledge the
+            // ICCCM minimize; keep the wait bounded but not racy.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+            loop {
+                (visible, _) = self.native_host.x11_state()?;
+                self.visible = visible;
+                if !visible {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("the window manager did not minimize ANSA".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        self.visible = false;
+        self.native_host.clear_focus();
+        self.engine.hide_root();
+        self.close_actions(window, cx);
+        self.local.insertion_target = None;
+        let target = self.local.x11_placement_target.take();
+        if restore
+            && active
+            && let Some(target) = target
+        {
+            use ansa_platform_api::window::{
+                WindowOutcome,
+                management::{Operation, apply_x11_placement},
+            };
+            if !matches!(
+                apply_x11_placement(&target, Operation::Focus),
+                Ok(WindowOutcome::Applied)
+            ) {
+                self.status = "Previous X11 window focus was not restored".into();
+            }
+        }
+        cx.notify();
+        Ok(())
+    }
+
     #[cfg(not(windows))]
     pub(crate) fn dismiss(&mut self, escape: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_composing(cx) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.native_host.lifecycle.backend == ansa_platform_api::host_lifecycle::HostBackend::X11
+        {
+            if let Err(error) = self.dismiss_x11(escape, window, cx) {
+                self.status = format!("Cannot hide launcher: {error}");
+                cx.notify();
+            }
             return;
         }
         #[cfg(target_os = "macos")]
@@ -862,9 +934,14 @@ impl Launcher {
                 this.driver = driver;
                 #[cfg(windows)]
                 this.load_window_settings(cx);
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                this.load_unix_window_settings(cx);
                 this.ensure_local_services();
                 this.refresh_snippet_mode();
                 this.refresh_script_mode();
+                // Legacy macOS enumeration can trigger System Events consent.
+                // Wait for an explicit Switch Windows action.
+                #[cfg(not(target_os = "macos"))]
                 this.refresh_windows();
                 this.rebuild_feature_providers();
                 let icon_sources = _retained_entries
@@ -1096,7 +1173,6 @@ impl Render for Launcher {
         let is_scripts =
             feature.is_some_and(|mode| mode.kind() == crate::feature_mode::FeatureKind::Scripts);
         let feature_label = feature.map_or("", |mode| mode.kind().label());
-        let feature_hint = feature.map_or("", |mode| mode.kind().hint());
         let feature_primary = feature.map_or("", |mode| mode.kind().primary_label());
         let feature_rows = feature
             .filter(|mode| matches!(mode, crate::feature_mode::FeatureMode::Windows(_)))
@@ -1206,14 +1282,14 @@ impl Render for Launcher {
         let show_actions = self.local.window_config.editor.is_none();
         #[cfg(not(windows))]
         let show_actions = true;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let window_menu_primary = self.local.window_menu.as_ref().map(|menu| {
             self.window_menu_items()
                 .into_iter()
                 .nth(menu.selected)
                 .map(|(label, _)| label)
         });
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let window_menu_primary: Option<Option<String>> = None;
         let show_hotkey = !show_back
             && self.engine.query().is_empty()
@@ -1724,82 +1800,28 @@ impl Render for Launcher {
                             .child(notice.clone()))
                     })
                     .when(is_feature && !is_clipboard && !is_snippets && !is_scripts, |el| {
-                        #[cfg(windows)]
                         if let Some(crate::feature_mode::FeatureMode::Windows(mode)) = feature {
+                            #[cfg(windows)]
                             if let Some(editor) = &self.local.window_config.editor {
                                 return el.child(crate::window_editor::render(self, editor, palette, window, cx));
                             }
-                            return el.child(crate::window_surface::body(self, mode, palette, window, cx))
+                            let body = el.child(crate::window_surface::body(self, mode, palette, window, cx));
+                            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                            return body
                                 .when_some(self.local.window_menu.as_ref(), |el, menu| {
                                     el.child(crate::window_surface::panel(self, menu, palette, cx))
                                 });
+                            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                            return body;
                         }
-                        let theme = Palette::new(self.light).theme;
-                        let list = div()
-                            .id("feature-list")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .px_3()
-                            .py_2()
-                            .children(feature_rows.iter().enumerate().map(|(index, row)| {
-                                let row = row.clone();
-                                let row_id = SharedString::from(format!("feature-row:{index}"));
-                                let selected = row.selected;
-                                div()
-                                    .id(row_id)
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .when(selected, |el| el.bg(theme.surface_raised))
-                                    .hover(|el| el.bg(theme.surface_raised))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(mode) = this.local.mode.as_mut() {
-                                            mode.select_index(index);
-                                        }
-                                        this.feature_activate(window, cx);
-                                     }))
-                                    .child(visual::tile(result_presentation::feature(ansa_domain::SearchRole::OpenWindow).glyph, 30., palette))
-                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .child(div().truncate().child(row.title.clone()))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_text)
-                                                    .truncate()
-                                                    .child(row.subtitle.clone()),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_text)
-                                            .child(row.trailing.clone()),
-                                    )
-                            }));
-                        let empty = feature_rows.is_empty().then(|| {
-                            empty_state(Icon::Empty, "Nothing here yet", feature_hint, palette)
+                        el
+                    })
+                    .when(!is_feature, |el| {
+                        #[cfg(target_os = "linux")]
+                        let el = el.when_some(self.local.window_menu.as_ref(), |el, menu| {
+                            el.child(crate::window_surface::panel(self, menu, palette, cx))
                         });
-                        el.child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .when_some(empty, |el, node| el.child(node))
-                                .when(!feature_rows.is_empty(), |el| el.child(list)),
-                        )
+                        el
                     })
                     .when(
                         self.detail.is_none()
@@ -2019,6 +2041,19 @@ impl Render for Launcher {
 /// Run the launcher with the platform application built by this crate.
 #[cfg(not(feature = "upstream-candidate"))]
 pub fn run() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if gpui::guess_compositor() == "Wayland" {
+        ansa_platform_api::host_lifecycle::check_gpui_wayland().map_err(|reason| {
+            let alternative = if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+                " To try XWayland for the UI, use `env -u WAYLAND_DISPLAY \
+                 -u WAYLAND_SOCKET XDG_SESSION_TYPE=wayland ansa-desktop`. Wayland \
+                 integration can then discover the compositor's default socket."
+            } else {
+                ""
+            };
+            format!("ANSA cannot start the GPUI Wayland renderer: {reason}.{alternative}")
+        })?;
+    }
     run_with_application(Application::new())
 }
 
@@ -2028,6 +2063,8 @@ pub fn run() -> Result<(), String> {
 pub fn run() -> Result<(), String> {
     Err("This build uses the upstream accessibility candidate: start it with run_with_application(gpui_platform::application()).".to_string())
 }
+
+pub(crate) const LAUNCHER_APP_ID: &str = "dev.ansa.launcher";
 
 /// Run the launcher inside an already constructed GPUI application.
 ///
@@ -2080,7 +2117,16 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
         if let Err(error) = visual::register_fonts(cx) {
             eprintln!("Could not load Geist fonts: {error}");
         }
-        compat::quit_when_last_window_closes(cx).detach();
+        // The pinned X11 backend stops its loop when the last native window
+        // closes. Calling quit from inside WM_DELETE_WINDOW reborrows its
+        // RefCell while the native handler still holds it.
+        #[cfg(all(target_os = "linux", not(feature = "upstream-candidate")))]
+        let native_close_quits = gpui::guess_compositor() == "X11";
+        #[cfg(not(all(target_os = "linux", not(feature = "upstream-candidate"))))]
+        let native_close_quits = false;
+        if !native_close_quits {
+            compat::quit_when_last_window_closes(cx).detach();
+        }
         install_keybindings(cx);
         cx.bind_keys([
             KeyBinding::new("down", Next, Some("Launcher")),
@@ -2124,11 +2170,11 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
             // can be selected again even if global registration fails.
             kind: if cfg!(windows) { WindowKind::PopUp } else { WindowKind::Normal },
             is_resizable: false,
-            is_minimizable: false,
+            is_minimizable: cfg!(target_os = "linux"),
             // Windows needs its custom composition layer; macOS uses GPUI's
             // native vibrancy. Both disable GPUI's legacy accent.
             window_background: appearance.background,
-            app_id: Some("dev.ansa.launcher".into()),
+            app_id: Some(LAUNCHER_APP_ID.into()),
             ..Default::default()
         }, |window, cx| {
             cx.new(|cx| {
@@ -2303,11 +2349,8 @@ pub fn run_with_application(application: Application) -> Result<(), String> {
                 .detach();
             }
 
-            // Poll the native clipboard on a bounded UI-thread timer as a
-            // fallback. The service is not Send, so it stays owned by the
-            // launcher; each poll is a short native read and never runs on the
-            // render path. Fixture and smoke runs must not read or capture the
-            // real clipboard.
+            // The launcher owns history; Unix transports read and decode on
+            // a worker. Fixture and smoke runs never observe the real clipboard.
             if !fixture_run {
                 let poll_handle = handle;
                 cx.spawn(async move |cx| {

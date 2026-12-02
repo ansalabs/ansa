@@ -4,7 +4,70 @@
 //! unit-tested on every host (including this Windows CI host). The X11 native
 //! module supplies property bytes and calls these functions.
 
+use super::WindowBounds;
 use super::{sanitize_text, MAX_WINDOW_APP_CHARS, MAX_WINDOW_TITLE_CHARS};
+
+#[derive(Default)]
+pub(crate) struct FrameExtents {
+    left: u32,
+    right: u32,
+    top: u32,
+    bottom: u32,
+}
+
+impl FrameExtents {
+    pub(crate) fn from_values(values: &[u32]) -> Option<Self> {
+        let &[left, right, top, bottom] = values else {
+            return None;
+        };
+        if values.iter().any(|&extent| extent > 4096) {
+            return None;
+        }
+        Some(Self {
+            left,
+            right,
+            top,
+            bottom,
+        })
+    }
+
+    pub(crate) fn outer_from_client(&self, bounds: WindowBounds) -> WindowBounds {
+        WindowBounds::new(
+            bounds.x.saturating_sub(self.left as i32),
+            bounds.y.saturating_sub(self.top as i32),
+            bounds.width.saturating_add(self.left + self.right),
+            bounds.height.saturating_add(self.top + self.bottom),
+        )
+    }
+
+    pub(crate) fn client_from_outer(&self, bounds: WindowBounds) -> Option<WindowBounds> {
+        let width = bounds.width.checked_sub(self.left + self.right)?;
+        let height = bounds.height.checked_sub(self.top + self.bottom)?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(WindowBounds::new(
+            bounds.x.checked_add(self.left as i32)?,
+            bounds.y.checked_add(self.top as i32)?,
+            width,
+            height,
+        ))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn frame_extents_round_trip_negative_monitor_coordinates() {
+    let frame = FrameExtents::from_values(&[4, 6, 28, 5]).unwrap();
+    let outer = WindowBounds::new(-1440, -240, 720, 800);
+    let client = frame.client_from_outer(outer).unwrap();
+    assert_eq!(client, WindowBounds::new(-1436, -212, 710, 767));
+    assert_eq!(frame.outer_from_client(client), outer);
+    assert!(frame
+        .client_from_outer(WindowBounds::new(0, 0, 10, 33))
+        .is_none());
+    assert!(FrameExtents::from_values(&[0, 4097, 2, 3]).is_none());
+}
 
 /// Observed `_NET_WM_STATE` summary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

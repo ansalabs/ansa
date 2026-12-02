@@ -183,6 +183,27 @@ jobs:
       - name: Unit and integration tests
         run: cargo test --workspace --lib --bins --tests --locked --offline
 
+      - name: Native X11 clipboard protocol test (Xvfb)
+        if: runner.os == 'Linux'
+        run: >-
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_SESSION_TYPE=x11
+          xvfb-run -a cargo test -p ansa-clipboard --lib --locked --offline
+          native_x11_replay_round_trip -- --ignored
+
+      - name: Native X11 conditional clipboard restoration
+        if: runner.os == 'Linux'
+        run: >-
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_SESSION_TYPE=x11 xvfb-run -a
+          cargo test -p ansa-clipboard --lib --locked --offline
+          native_x11_paste_restores_unless_replaced -- --ignored
+
+      - name: Native X11 window management (Xvfb + Openbox)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends openbox x11-utils xdotool xterm dbus
+          bash scripts/linux/test-x11-window-management.sh
+          bash scripts/linux/test-x11-launcher.sh
+
       - name: Doctests
         run: cargo test --workspace --doc --locked --offline
 
@@ -216,11 +237,28 @@ jobs:
           RUST_BACKTRACE: "1"
         run: python scripts/build/native_smoke.py --timeout 120
 
+      - name: Native macOS isolated pasteboard fixtures
+        if: runner.os == 'macOS'
+        run: cargo test -p ansa-clipboard --lib --locked --offline native_macos_ -- --ignored --test-threads=1
+
       - name: Upload native smoke logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: native-smoke-${{ runner.os }}
           path: target/native-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Linux X11 fixture logs
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-x11-fixtures
+          path: |
+            target/linux-test-logs/**/source-state.log
+            target/linux-test-logs/**/launcher.log
+            target/linux-test-logs/**/ansa.log
+            target/linux-test-logs/**/x11-window-management.log
           if-no-files-found: ignore
           retention-days: 7

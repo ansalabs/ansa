@@ -34,7 +34,8 @@
 //! `AssignProcessToJobObject` is not covered by the job. Cancellation calls
 //! `TerminateJobObject` and falls back to `taskkill /PID <pid> /T /F` (then to
 //! direct child termination) if the job path is unavailable or fails. Unix
-//! starts the child in its own process group and sends `SIGKILL` to the group.
+//! starts the child in its own process group. Cancellation sends SIGTERM and
+//! escalates after a bounded grace period while retaining the child identity.
 //!
 //! Cancellation is best-effort. Processes that deliberately break away from the
 //! job or session (detached daemons) can survive; this is reported honestly by
@@ -168,8 +169,10 @@ pub enum KillPath {
     WindowsTaskkillFallback,
     /// Direct `TerminateProcess` fallback (direct child only).
     WindowsDirectChild,
-    /// Unix process-group `SIGKILL`.
+    /// Unix process-group SIGTERM followed by a bounded SIGKILL escalation.
     UnixProcessGroup,
+    /// The direct child was already reaped; no numeric Unix PID was signaled.
+    AlreadyExited,
     /// Direct child kill only (last resort / unsupported platform).
     DirectChild,
 }
@@ -183,6 +186,7 @@ impl KillPath {
             Self::WindowsTaskkillFallback => "taskkill /T fallback",
             Self::WindowsDirectChild => "direct child fallback",
             Self::UnixProcessGroup => "Unix process group",
+            Self::AlreadyExited => "already exited",
             Self::DirectChild => "direct child",
         }
     }
@@ -443,11 +447,15 @@ impl ScriptRunner {
         }
 
         let control = Arc::clone(&active.control);
+        #[cfg(not(unix))]
         control.cancel_requested.store(true, Ordering::Release);
         let mut kill_path = control.terminate_tree();
 
         if !wait_for_finished(&control, CANCEL_WAIT_TIMEOUT) {
-            kill_path = control.terminate_tree();
+            let retry = control.terminate_tree();
+            if retry != KillPath::AlreadyExited {
+                kill_path = retry;
+            }
             let _ = wait_for_finished(&control, CANCEL_FALLBACK_WAIT);
         }
         if !control.finished.load(Ordering::Acquire) {
@@ -564,6 +572,7 @@ impl RunControl {
         }
     }
 
+    #[cfg(not(unix))]
     fn close_tree(&self) {
         if let Ok(mut tree) = self.tree.lock() {
             tree.close();
@@ -683,7 +692,23 @@ fn spawn_waiter(
     thread::spawn(move || {
         let _guard = guard;
         let status = loop {
-            match child.try_wait() {
+            #[cfg(unix)]
+            let observed = {
+                // Reaping and signaling are mutually exclusive. Until wait
+                // succeeds the child PID cannot be allocated to another run.
+                let mut tree = control
+                    .tree
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let status = child.try_wait();
+                if !matches!(status, Ok(None)) {
+                    tree.close();
+                }
+                status
+            };
+            #[cfg(not(unix))]
+            let observed = child.try_wait();
+            match observed {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) => thread::sleep(PROCESS_POLL_INTERVAL),
                 Err(_) => break None,
@@ -697,6 +722,7 @@ fn spawn_waiter(
 
         // Closing our job handle does not kill descendants; it only releases
         // the runner's control handle after the direct child has exited.
+        #[cfg(not(unix))]
         control.close_tree();
         join_reader(stdout, &control);
         join_reader(stderr, &control);
@@ -1004,17 +1030,36 @@ mod platform {
             self.pid != 0
         }
 
-        pub(super) fn close(&mut self) {}
+        pub(super) fn close(&mut self) {
+            self.pid = 0;
+        }
     }
 
     pub(super) fn terminate_tree(control: &RunControl) -> KillPath {
-        let pid = control.pid.load(Ordering::Acquire);
-        if kill_group(pid) {
-            KillPath::UnixProcessGroup
-        } else {
-            let _ = kill_process(pid);
-            KillPath::DirectChild
+        // Hold the same guard used by try_wait for the entire grace period.
+        // A leader which exits on SIGTERM remains unreaped until escalation,
+        // so surviving members of its group can be signaled without PID reuse.
+        let tree = control
+            .tree
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(pid) = i32::try_from(tree.pid).ok().filter(|&pid| pid > 0) else {
+            return KillPath::AlreadyExited;
+        };
+        if signal(-pid, SIGTERM) {
+            control.cancel_requested.store(true, Ordering::Release);
+            std::thread::sleep(TERM_GRACE);
+            let _ = signal(-pid, SIGKILL);
+            let _ = signal(pid, SIGKILL);
+            return KillPath::UnixProcessGroup;
         }
+        // A direct child that switched groups is still identified safely.
+        if signal(pid, SIGTERM) {
+            control.cancel_requested.store(true, Ordering::Release);
+            std::thread::sleep(TERM_GRACE);
+            let _ = signal(pid, SIGKILL);
+        }
+        KillPath::DirectChild
     }
 
     #[cfg(unix)]
@@ -1023,28 +1068,12 @@ mod platform {
     }
 
     const SIGKILL: i32 = 9;
+    const SIGTERM: i32 = 15;
+    const TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
 
-    fn kill_group(pid: u32) -> bool {
-        let Ok(pid) = i32::try_from(pid) else {
-            return false;
-        };
-        if pid <= 0 {
-            return false;
-        }
-        // SAFETY: kill(2) is a plain syscall wrapper; a negative pid targets the
-        // process group whose id equals the child pid (set by process_group(0)).
-        unsafe { kill(-pid, SIGKILL) == 0 }
-    }
-
-    fn kill_process(pid: u32) -> bool {
-        let Ok(pid) = i32::try_from(pid) else {
-            return false;
-        };
-        if pid <= 0 {
-            return false;
-        }
-        // SAFETY: as above, with a positive pid to target one process.
-        unsafe { kill(pid, SIGKILL) == 0 }
+    fn signal(pid: i32, sig: i32) -> bool {
+        // SAFETY: the caller pins a known child identity under its reap mutex.
+        unsafe { kill(pid, sig) == 0 }
     }
 }
 
@@ -1322,6 +1351,53 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ScriptEvent::Exited { .. })),
             "missing Exited: {events:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_grants_term_trap_and_closes_descendant_pipes() {
+        let mut runner = ScriptRunner::new();
+        let value = script(
+            "tree",
+            "/bin/sh",
+            &[
+                "-c",
+                concat!(
+                    "trap 'echo term-received; exit 0' TERM; ",
+                    "(trap '' TERM; echo ready; while :; do sleep 1; done) & wait",
+                ),
+            ],
+        );
+        let run = runner.start(&value).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if matches!(runner.try_recv(), Some(ScriptEvent::Stdout(text)) if text.trim() == "ready")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "script did not announce readiness"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let report = runner.cancel_with_report(run).unwrap().unwrap();
+        assert_eq!(report.kill_path, KillPath::UnixProcessGroup);
+        assert!(report.direct_child_exited);
+        let events = collect_until_none(&mut runner, Duration::from_secs(2));
+        assert!(events.iter().any(|event| {
+            matches!(event, ScriptEvent::Stdout(text) if text.trim() == "term-received")
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ScriptEvent::Killed))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ScriptEvent::Error(_)))
         );
     }
 

@@ -57,6 +57,20 @@ pub struct LayoutWindow {
     pub artwork: Option<String>,
 }
 
+impl LayoutWindow {
+    fn operation(&self) -> Option<Operation> {
+        let [x, y, width, height] = self.display;
+        if width < 1 || height < 1 {
+            return None;
+        }
+        Some(Operation::TileOnDisplay {
+            region: Region::from_edges(self.edges)?,
+            work: WorkArea::new(x, y, width as u32, height as u32),
+            maximize: self.maximized,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowSettings {
@@ -156,6 +170,17 @@ impl WindowSettings {
             Gaps::default()
         }
     }
+
+    pub fn placement_preferences(&self) -> management::Preferences {
+        management::Preferences {
+            gaps: self.gaps(),
+            cycle_fractions: self.cycle_fractions,
+            cycle_displays: self.cycle_displays,
+            scale_on_display: self.scale_on_display,
+            resize_increment: self.resize_increment,
+            movement_increment: self.movement_increment,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -186,7 +211,7 @@ pub fn capture_layout() -> Result<Vec<LayoutWindow>, String> {
 /// Uses exact title matches where possible and never uses one live window twice.
 #[cfg(windows)]
 pub fn apply_layout(layout: &SavedLayout) -> Result<(), String> {
-    use ansa_platform_api::window::{WindowOutcome, WorkArea, list_windows};
+    use ansa_platform_api::window::{WindowOutcome, list_windows};
     use management::{Preferences, apply, capture_window};
     use std::collections::HashSet;
     use std::time::{Duration, Instant};
@@ -253,19 +278,13 @@ pub fn apply_layout(layout: &SavedLayout) -> Result<(), String> {
             continue;
         };
         used.insert(row.id);
-        let [x, y, width, height] = entry.display;
-        let Some(region) = Region::from_edges(entry.edges) else {
-            failures.push(format!("{label}: invalid geometry"));
-            continue;
-        };
-        if width < 1 || height < 1 {
+        if entry.display[2] < 1 || entry.display[3] < 1 {
             failures.push(format!("{label}: invalid display"));
             continue;
         }
-        let operation = Operation::TileOnDisplay {
-            region,
-            work: WorkArea::new(x, y, width as u32, height as u32),
-            maximize: entry.maximized,
+        let Some(operation) = entry.operation() else {
+            failures.push(format!("{label}: invalid geometry"));
+            continue;
         };
         match apply(&target, operation, Preferences::default()) {
             Ok(WindowOutcome::Applied) => applied += 1,
@@ -280,6 +299,103 @@ pub fn apply_layout(layout: &SavedLayout) -> Result<(), String> {
         "Layout applied to {applied}/{} windows. {first}",
         layout.windows.len()
     ))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn capture_unix_layout() -> Result<Vec<LayoutWindow>, String> {
+    use ansa_platform_api::window::{WindowState, list_windows};
+
+    #[cfg(target_os = "macos")]
+    let areas = management::macos_work_areas();
+    #[cfg(target_os = "linux")]
+    let areas = management::x11_work_areas().map_err(|error| error.to_string())?;
+    let windows = list_windows().map_err(|error| error.to_string())?;
+    Ok(windows
+        .into_iter()
+        .filter_map(|row| {
+            if row.app.is_empty()
+                || !matches!(row.state, WindowState::Normal | WindowState::Maximized)
+            {
+                return None;
+            }
+            let index = ansa_platform_api::window::display_containing(row.bounds, &areas)?;
+            let work = areas[index];
+            Some(LayoutWindow {
+                app: row.app,
+                title: row.title,
+                display: [
+                    work.x,
+                    work.y,
+                    i32::try_from(work.width).ok()?,
+                    i32::try_from(work.height).ok()?,
+                ],
+                edges: Region::capture(row.bounds, work).edges(),
+                maximized: row.state == WindowState::Maximized,
+                launch: None,
+                artwork: None,
+            })
+        })
+        .take(32)
+        .collect())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn apply_unix_layout(layout: &SavedLayout) -> Result<(), String> {
+    use ansa_platform_api::window::{WindowOutcome, list_windows};
+    use std::collections::HashSet;
+
+    let windows = list_windows().map_err(|error| error.to_string())?;
+    let mut used = HashSet::new();
+    let mut first_failure = None;
+    let mut applied = 0;
+    for entry in layout.windows.iter().take(32) {
+        let candidates = windows.iter().filter(|row| {
+            !used.contains(&row.id)
+                && row.app.eq_ignore_ascii_case(&entry.app)
+                && (entry.title.is_empty() || row.title == entry.title)
+        });
+        let mut candidates = candidates.take(2);
+        let row = candidates.next().filter(|_| candidates.next().is_none());
+        let Some((row, operation)) = row.zip(entry.operation()) else {
+            first_failure.get_or_insert_with(|| {
+                format!(
+                    "{}: missing or ambiguous window, or invalid layout",
+                    entry.app
+                )
+            });
+            continue;
+        };
+        used.insert(row.id);
+        let preferences = management::Preferences::default();
+        #[cfg(target_os = "macos")]
+        let outcome = management::apply_macos_placement(row.id, operation, preferences);
+        #[cfg(target_os = "linux")]
+        let outcome = management::capture_x11_window(row.id, row.pid).and_then(|target| {
+            let target =
+                target.ok_or(ansa_platform_api::window::WindowError::NotFound { id: row.id })?;
+            management::apply_x11_with_preferences(&target, operation, preferences)
+        });
+        match outcome {
+            Ok(WindowOutcome::Applied) => applied += 1,
+            Ok(outcome) => {
+                first_failure.get_or_insert_with(|| format!("{}: {outcome}", entry.app));
+            }
+            Err(error) => {
+                first_failure.get_or_insert_with(|| format!("{}: {error}", entry.app));
+            }
+        }
+    }
+    let total = layout.windows.len();
+    if applied == total && total != 0 {
+        Ok(())
+    } else {
+        let reason = first_failure
+            .as_deref()
+            .unwrap_or("layout is empty or exceeds 32 windows");
+        Err(format!(
+            "Layout applied to {applied}/{total} windows. {reason}"
+        ))
+    }
 }
 
 #[cfg(test)]

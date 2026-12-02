@@ -96,6 +96,12 @@ impl Launcher {
         {
             return crate::visual::window_layout_tile(region, size, palette);
         }
+        if command.search_role == ansa_domain::SearchRole::WindowManagement
+            && let Some(region) = ansa_platform_api::window::management::command(command.id.local())
+                .and_then(|definition| definition.operation.preview())
+        {
+            return crate::visual::window_layout_tile(region, size, palette);
+        }
         if let Some(image) = self.search_result_thumbnail(command) {
             return div()
                 .size(px(size))

@@ -151,12 +151,12 @@ impl fmt::Display for ClipboardError {
                 write!(formatter, "clipboard capture is unsupported on {platform}")
             }
             Self::CaptureUnavailable { reason } => {
-                write!(formatter, "clipboard capture is unavailable: {reason}")
+                write!(formatter, "native clipboard is unavailable: {reason}")
             }
-            Self::ClipboardChanged => formatter.write_str("clipboard changed during capture"),
-            Self::CaptureLimit { reason } => write!(formatter, "clipboard capture limit: {reason}"),
+            Self::ClipboardChanged => formatter.write_str("clipboard changed during the operation"),
+            Self::CaptureLimit { reason } => write!(formatter, "clipboard limit: {reason}"),
             Self::CaptureFailed { operation } => {
-                write!(formatter, "clipboard capture failed: {operation}")
+                write!(formatter, "native clipboard operation failed: {operation}")
             }
             Self::ClipboardBusy { attempts } => {
                 write!(formatter, "clipboard was busy after {attempts} attempts")

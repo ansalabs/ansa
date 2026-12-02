@@ -1,9 +1,10 @@
-//! Read-only AppKit general pasteboard adapter.
+//! AppKit general pasteboard adapter.
 
 use std::sync::Mutex;
 
-use objc2::rc::{AutoreleasePool, autoreleasepool};
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSWorkspace};
+use objc2::rc::{AutoreleasePool, Retained, autoreleasepool};
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting, NSWorkspace};
 use objc2_foundation::{NSArray, NSData, NSString};
 
 use crate::native::offer::{
@@ -11,8 +12,8 @@ use crate::native::offer::{
 };
 use crate::native::{NativeSerial, unchanged};
 use crate::{
-    CapturePolicy, ClipboardError, ClipboardSnapshot, MAX_SOURCE_APP_CHARS, SnapshotContent,
-    SourceApp, SourceConfidence,
+    CapturePolicy, ClipboardContent, ClipboardError, ClipboardSnapshot, ImageEncoding,
+    MAX_SOURCE_APP_CHARS, SnapshotContent, SourceApp, SourceConfidence,
 };
 
 // Serialize observations so a delayed caller cannot move the counter mapping
@@ -35,6 +36,80 @@ pub(crate) fn read(policy: Option<&CapturePolicy>) -> Result<ClipboardSnapshot, 
         }
         unchanged(before, board.changeCount(), Ok(snapshot))
     })
+}
+
+pub(crate) fn sequence() -> Result<u64, ClipboardError> {
+    let mut serial = SERIAL.lock().map_err(|_| failed("pasteboard state"))?;
+    Ok(autoreleasepool(|_| {
+        serial.observe(NSPasteboard::generalPasteboard().changeCount())
+    }))
+}
+
+pub(crate) fn write(content: &ClipboardContent) -> Result<(), ClipboardError> {
+    let _serial = SERIAL.lock().map_err(|_| failed("pasteboard state"))?;
+    autoreleasepool(|_| write_to(&NSPasteboard::generalPasteboard(), content))
+}
+
+fn write_to(board: &NSPasteboard, content: &ClipboardContent) -> Result<(), ClipboardError> {
+    fn item(kind: &str, bytes: &[u8]) -> Result<Retained<NSPasteboardItem>, ClipboardError> {
+        let item = NSPasteboardItem::new();
+        if !item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind)) {
+            return Err(failed("prepare pasteboard item"));
+        }
+        Ok(item)
+    }
+
+    let items = match content {
+        ClipboardContent::Text(text) if text.len() <= MAX_BYTES && !text.contains('\0') => {
+            vec![item(offer::MAC_TEXT, text.as_bytes())?]
+        }
+        ClipboardContent::Image {
+            bytes,
+            encoding: ImageEncoding::Png,
+            ..
+        } if !bytes.is_empty() && bytes.len() <= crate::model::MAX_IMAGE_BYTES => {
+            vec![item(offer::MAC_PNG, bytes)?]
+        }
+        ClipboardContent::FileList(paths)
+            if !paths.is_empty() && paths.len() <= offer::MAX_FILES =>
+        {
+            let mut size = 0usize;
+            let mut items = Vec::with_capacity(paths.len());
+            for path in paths {
+                let mut uri = offer::encode_file_url(path)?;
+                size += uri.len();
+                let result = if size > MAX_BYTES {
+                    Err(offer::limit("pasteboard file URL bytes"))
+                } else {
+                    item(offer::MAC_FILE, uri.as_bytes())
+                };
+                crate::content::wipe_string(&mut uri);
+                items.push(result?);
+            }
+            items
+        }
+        _ => {
+            return Err(ClipboardError::InvalidArgument {
+                reason: "clipboard representation is unsupported or exceeds the replay limits",
+            });
+        }
+    };
+    if !items[0].setData_forType(
+        &NSData::with_bytes(&[]),
+        &NSString::from_str(offer::REPLAY_MARKER),
+    ) {
+        return Err(failed("mark pasteboard replay"));
+    }
+    let writers: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = items
+        .into_iter()
+        .map(ProtocolObject::from_retained)
+        .collect();
+    let writers = NSArray::from_retained_slice(&writers);
+    board.clearContents();
+    if !board.writeObjects(&writers) {
+        return Err(failed("write pasteboard selection"));
+    }
+    Ok(())
 }
 
 fn read_offer(
@@ -81,7 +156,13 @@ fn read_offer(
                     offer::text(bounded_data(&data, MAX_BYTES)?)
                 }
                 Format::Files => read_files(board, items.as_deref(), &kind),
-                Format::Image => unreachable!("the offer layer never requests image bytes"),
+                Format::Image(encoding) => {
+                    let data = board
+                        .dataForType(&kind)
+                        .ok_or_else(|| failed("read pasteboard image"))?;
+                    offer::image(bounded_data(&data, format.transfer_limit())?, encoding)
+                }
+                Format::UnsupportedImage => unreachable!("unsupported image is never requested"),
             }
         },
     )
@@ -167,6 +248,43 @@ mod tests {
 
     use super::*;
     use crate::{CaptureGate, CaptureRejection, FilterOutcome, evaluate};
+
+    #[test]
+    #[ignore = "requires a real macOS desktop pasteboard server"]
+    fn native_macos_replay_on_unique_pasteboard() {
+        autoreleasepool(|pool| {
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            let paths = vec!["/tmp/élan A".into(), "/tmp/folder B".into()];
+            write_to(&board, &ClipboardContent::file_list(paths.clone())).unwrap();
+            let items = board.pasteboardItems().unwrap();
+            assert_eq!(items.count(), 2);
+            assert!(matches!(
+                &read_files(&board, Some(&items), &NSString::from_str(offer::MAC_FILE)).unwrap(),
+                SnapshotContent::FileList(actual) if actual == &paths
+            ));
+            let snapshot = read_offer(&board, board.changeCount(), 1, None, None, pool).unwrap();
+            assert!(snapshot.markers.exclude_from_monitor_processing);
+
+            let text = "First line\nSecond line é";
+            write_to(&board, &ClipboardContent::text(text)).unwrap();
+            let copied = board
+                .dataForType(&NSString::from_str(offer::MAC_TEXT))
+                .unwrap();
+            assert_eq!(bounded_data(&copied, MAX_BYTES).unwrap(), text.as_bytes());
+
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(3, 2)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let png = png.into_inner();
+            write_to(&board, &ClipboardContent::image(png.clone(), 3, 2)).unwrap();
+            let copied = board
+                .dataForType(&NSString::from_str(offer::MAC_PNG))
+                .unwrap();
+            assert_eq!(bounded_data(&copied, MAX_BYTES).unwrap(), png);
+            board.clearContents();
+        });
+    }
 
     #[test]
     #[ignore = "requires a real macOS desktop pasteboard server"]

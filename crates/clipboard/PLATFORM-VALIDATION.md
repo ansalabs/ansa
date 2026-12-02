@@ -1,5 +1,9 @@
 # Clipboard capture platform validation (P04a / P04b)
 
+See [Desktop feature support and verification](../../docs/platform-parity.md)
+for current replay adapters, formats, and acceptance steps. This file records
+earlier implementation and validation rounds.
+
 Status: macOS AppKit and Linux X11/Wayland adapters are implemented and
 cross-target compile checks pass. **No native macOS, X11 or Wayland acceptance
 has been performed in this environment.** The host was Windows; real clipboard

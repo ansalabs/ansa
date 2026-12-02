@@ -16969,58 +16969,6 @@
       ]
     },
     {
-      "SPDXID": "SPDXRef-Package-webpki-roots-0.26.11-6c9b7d4f4f",
-      "name": "webpki-roots",
-      "versionInfo": "0.26.11",
-      "downloadLocation": "https://crates.io/api/v1/crates/webpki-roots/0.26.11/download",
-      "sourceInfo": "registry+https://github.com/rust-lang/crates.io-index",
-      "filesAnalyzed": false,
-      "licenseConcluded": "NOASSERTION",
-      "licenseDeclared": "NOASSERTION",
-      "copyrightText": "NOASSERTION",
-      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: windows, macos, linux; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: CDLA-Permissive-2.0; Declared string was not emitted as an SPDX expression; no normalisation performed.",
-      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-        }
-      ],
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/webpki-roots@0.26.11"
-        }
-      ]
-    },
-    {
-      "SPDXID": "SPDXRef-Package-webpki-roots-1.0.0-734b2ca8a2",
-      "name": "webpki-roots",
-      "versionInfo": "1.0.0",
-      "downloadLocation": "https://crates.io/api/v1/crates/webpki-roots/1.0.0/download",
-      "sourceInfo": "registry+https://github.com/rust-lang/crates.io-index",
-      "filesAnalyzed": false,
-      "licenseConcluded": "NOASSERTION",
-      "licenseDeclared": "NOASSERTION",
-      "copyrightText": "NOASSERTION",
-      "licenseComments": "Review status: unreviewed; no entry in scripts/dependencies/review-status.toml; Platform scope: declared-ci-target; Platforms: windows, macos, linux; Cargo source: registry+https://github.com/rust-lang/crates.io-index; License verbatim: CDLA-Permissive-2.0; Declared string was not emitted as an SPDX expression; no normalisation performed.",
-      "comment": "Review status: unreviewed; platform scope: declared-ci-target",
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "2853738d1cc4f2da3a225c18ec6c3721abb31961096e9dbf5ab35fa88b19cfdb"
-        }
-      ],
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/webpki-roots@1.0.0"
-        }
-      ]
-    },
-    {
       "SPDXID": "SPDXRef-Package-weezl-0.1.12-1ed3f88b7c",
       "name": "weezl",
       "versionInfo": "0.1.12",
@@ -23118,16 +23066,6 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-webpki-roots-0.26.11-6c9b7d4f4f"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-webpki-roots-1.0.0-734b2ca8a2"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-weezl-0.1.12-1ed3f88b7c"
     },
     {
@@ -24088,7 +24026,27 @@
     {
       "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-serde-1.0.229-952e547b0a"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-serde-json-1.0.154-60c4594312"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-tempfile-3.27.0-fad2b121c1"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-wayland-client-0.31.15-34dba2eb1a"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-wayland-protocols-wlr-0.3.12-0b2814c29d"
     },
     {
       "spdxElementId": "SPDXRef-Package-ansa-platform-api-0.1.0-217b8f54b1",
@@ -24339,16 +24297,6 @@
       "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-tempfile-3.27.0-fad2b121c1"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-url-2.5.8-2496a653a7"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-ansa-ui-gpui-0.1.0-36350ca26f",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820"
     },
     {
       "spdxElementId": "SPDXRef-Package-ansa-vault-0.1.0-eb90cb3a05",
@@ -24669,11 +24617,6 @@
       "spdxElementId": "SPDXRef-Package-async-compression-0.4.52-e3097e54c3",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-pin-project-lite-0.2.17-11c05801b6"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-async-compression-0.4.52-e3097e54c3",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-tokio-1.54.1-299284eaa8"
     },
     {
       "spdxElementId": "SPDXRef-Package-async-executor-1.14.1-f624b2e6e4",
@@ -28334,11 +28277,6 @@
       "spdxElementId": "SPDXRef-Package-hyper-rustls-0.27.10-cce9a362f3",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-tower-service-0.3.3-6b489dee1a"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-hyper-rustls-0.27.10-cce9a362f3",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-webpki-roots-1.0.0-734b2ca8a2"
     },
     {
       "spdxElementId": "SPDXRef-Package-hyper-util-0.1.21-931bc19fd6",
@@ -33011,16 +32949,6 @@
       "relatedSpdxElement": "SPDXRef-Package-wasm-bindgen-0.2.130-18153459ad"
     },
     {
-      "spdxElementId": "SPDXRef-Package-webpki-roots-0.26.11-6c9b7d4f4f",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-webpki-roots-1.0.0-734b2ca8a2"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-webpki-roots-1.0.0-734b2ca8a2",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-rustls-pki-types-1.16.0-048c765776"
-    },
-    {
       "spdxElementId": "SPDXRef-Package-which-6.0.3-c400a675b1",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-either-1.19.0-3731eaa846"
@@ -33933,11 +33861,6 @@
     {
       "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
       "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-async-compression-0.4.52-e3097e54c3"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
-      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-base64-0.22.1-dabe318729"
     },
     {
@@ -33949,11 +33872,6 @@
       "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-encoding-rs-0.8.44-501e491b30"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-futures-channel-0.3.34-b54af6d967"
     },
     {
       "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
@@ -34144,11 +34062,6 @@
       "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-web-sys-0.3.107-be9ca909f2"
-    },
-    {
-      "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-webpki-roots-0.26.11-6c9b7d4f4f"
     },
     {
       "spdxElementId": "SPDXRef-Package-zed-reqwest-0.12.15-zed-608eca7820",
@@ -34474,6 +34387,6 @@
       "comment": "Review statuses are explicit per package. All third-party packages are unreviewed unless review-status.toml records evidence."
     }
   ],
-  "documentNamespace": "https://ansa.invalid/spdx/cargo-lock-lf-38c962c32825b2486c35cf9e4d50493a0d760ac7df9d65eab083249fa271616c-a9a6bb2c0db0ffdc611a05882e6a4e6252cd05c4fb5b5078c41fbdbb67e11980",
-  "comment": "Cargo.lock SHA-256 (LF-normalized, CRLF pairs only): 38c962c32825b2486c35cf9e4d50493a0d760ac7df9d65eab083249fa271616c. SPDX content digest: a9a6bb2c0db0ffdc611a05882e6a4e6252cd05c4fb5b5078c41fbdbb67e11980."
+  "documentNamespace": "https://ansa.invalid/spdx/cargo-lock-lf-8e1da3c2ae20428109c99bcfe9f88577e1634560cd12025b63bf7ac0b1823d8a-05fb77c4fa2965228796649c8aa4e984b021e94a3b410c3d69687da416bde09a",
+  "comment": "Cargo.lock SHA-256 (LF-normalized, CRLF pairs only): 8e1da3c2ae20428109c99bcfe9f88577e1634560cd12025b63bf7ac0b1823d8a. SPDX content digest: 05fb77c4fa2965228796649c8aa4e984b021e94a3b410c3d69687da416bde09a."
 }

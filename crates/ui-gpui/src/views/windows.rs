@@ -26,6 +26,7 @@ pub(crate) const VIEW: FeatureView = FeatureView {
 pub(crate) struct WindowRow {
     /// Opaque id accepted by `perform_window_action`.
     pub(crate) id: u64,
+    pub(crate) pid: u32,
     /// Bounded window title.
     pub(crate) title: String,
     /// Bounded application label.
@@ -47,6 +48,7 @@ impl WindowRow {
     fn from_info(info: &WindowInfo) -> Self {
         Self {
             id: info.id,
+            pid: info.pid,
             title: if info.title.is_empty() {
                 "(untitled)".to_owned()
             } else {
@@ -125,9 +127,16 @@ impl WindowMode {
             mode.status = "Window Management".into();
             mode.all = COMMANDS
                 .iter()
+                .chain(
+                    (!cfg!(windows))
+                        .then_some(ansa_platform_api::window::management::UNIX_COMMANDS)
+                        .into_iter()
+                        .flatten(),
+                )
                 .enumerate()
                 .map(|(index, definition)| WindowRow {
                     id: index as u64,
+                    pid: 0,
                     title: definition.title.into(),
                     app: definition.alias.into(),
                     display: definition.family.into(),
@@ -338,6 +347,7 @@ impl WindowMode {
         match list_windows() {
             Ok(windows) => {
                 self.all = windows.iter().map(WindowRow::from_info).collect();
+                self.all.sort_by_key(|row| !row.focused);
                 self.rebuild_rows();
                 self.status = if self.all.is_empty() {
                     "No switchable windows were found".to_owned()
@@ -356,6 +366,123 @@ impl WindowMode {
                 self.status = format!("Window list unavailable: {error}");
             }
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn configure_unix_catalog(
+        &mut self,
+        ids: &[&str],
+        settings: &ansa_alpha::window_settings::WindowSettings,
+    ) {
+        let mut rows = Self::open(true).all;
+        rows.retain_mut(|row| {
+            let Some(id) = row.command_id.as_deref().filter(|id| ids.contains(id)) else {
+                return false;
+            };
+            row.operation = settings.operation(id);
+            if let Some(prefs) = settings
+                .commands
+                .get(id)
+                .filter(|prefs| !prefs.alias.is_empty())
+            {
+                row.app = prefs.alias.clone();
+            }
+            row.operation.is_some()
+        });
+        if !ids.is_empty() {
+            rows.extend(settings.presets.iter().filter_map(|(id, preset)| {
+                Some(catalog_row(
+                    id,
+                    &preset.name,
+                    "Custom placement",
+                    "Custom Commands",
+                    Some(settings.operation(id)?),
+                ))
+            }));
+        }
+        if ids.contains(&"left-half") {
+            rows.push(catalog_row(
+                "settings",
+                "Window Management Settings",
+                "Gaps, cycling, and display scaling",
+                "Window Management",
+                None,
+            ));
+            rows.push(catalog_row(
+                "capture-layout",
+                "Save Current Window Layout",
+                "Capture open windows and work areas",
+                "Saved Window Layouts",
+                None,
+            ));
+            rows.extend(
+                settings
+                    .layouts
+                    .iter()
+                    .filter(|(id, _)| {
+                        !settings
+                            .commands
+                            .get(*id)
+                            .is_some_and(|entry| entry.disabled)
+                    })
+                    .map(|(id, layout)| {
+                        catalog_row(
+                            id,
+                            &layout.name,
+                            "Apply saved window layout",
+                            "Saved Window Layouts",
+                            None,
+                        )
+                    }),
+            );
+        }
+        self.all = rows;
+        self.status = if !ids.is_empty() {
+            "Window Management".into()
+        } else {
+            "No window commands are available. Grant Accessibility on macOS or use the summon shortcut on a compatible X11 desktop.".into()
+        };
+        self.rebuild_rows();
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn use_catalog_artwork(&mut self, entries: &[ansa_platform_api::AppEntry]) {
+        // Wayland app IDs commonly match desktop file names. Prefer that
+        // exact identity, then consider only an unambiguous catalog label.
+        let mut icons = std::collections::HashMap::new();
+        #[cfg(target_os = "linux")]
+        let mut desktop_icons = std::collections::HashMap::new();
+        for entry in entries {
+            if entry.broken.is_none() {
+                icons
+                    .entry(entry.title.to_lowercase())
+                    .and_modify(|source| *source = None)
+                    .or_insert(entry.icon_source.as_deref());
+                #[cfg(target_os = "linux")]
+                if let Some(id) = std::path::Path::new(&entry.path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_suffix(".desktop"))
+                {
+                    desktop_icons
+                        .entry(id.to_owned())
+                        .and_modify(|source| *source = None)
+                        .or_insert(entry.icon_source.as_deref());
+                }
+            }
+        }
+        for row in &mut self.all {
+            let label = || icons.get(&row.app.to_lowercase()).copied().flatten();
+            #[cfg(target_os = "linux")]
+            let artwork = desktop_icons
+                .get(row.app.strip_suffix(".desktop").unwrap_or(&row.app))
+                .copied()
+                .unwrap_or_else(label);
+            #[cfg(not(target_os = "linux"))]
+            let artwork = label();
+            row.icon_source = artwork.map(str::to_owned);
+        }
+        self.rebuild_rows();
     }
 
     /// Applies a case-insensitive title/application/state/display filter.
@@ -453,7 +580,7 @@ impl WindowMode {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn catalog_row(
     id: &str,
     title: &str,
@@ -462,6 +589,7 @@ fn catalog_row(
     operation: Option<Operation>,
 ) -> WindowRow {
     WindowRow {
+        pid: 0,
         id: 0,
         title: title.into(),
         app: app.into(),
@@ -483,6 +611,7 @@ mod tests {
 
     fn row(id: u64, title: &str, app: &str) -> WindowRow {
         WindowRow {
+            pid: 0,
             id,
             title: title.to_owned(),
             app: app.to_owned(),

@@ -10,11 +10,9 @@
 //!   platform observed the requested result afterwards. A request that was
 //!   accepted but not confirmed is [`WindowOutcome::Unverified`].
 //!
-//! Windows delegates to `ansa-platform-windows`. macOS uses `NSRunningApplication`
-//! for focus and a fixed `/usr/bin/osascript` script (System Events) for
-//! enumeration and geometry. X11 uses EWMH properties and requests. Wayland is
-//! reported as unsupported without opening an X11 connection, even when
-//! `DISPLAY` is set by XWayland.
+//! Windows delegates to `ansa-platform-windows`. macOS uses Accessibility and
+//! AppKit. X11 uses EWMH properties and requests. Wayland uses Sway IPC or
+//! wlr-foreign-toplevel-management when available, without falling back to X11.
 //!
 //! The launcher's own process windows are excluded. Window ids are opaque to
 //! callers and may not survive a restart or a re-created window.
@@ -39,8 +37,14 @@ mod windows_imp;
 #[cfg(windows)]
 use windows_imp as imp;
 #[cfg(target_os = "linux")]
+#[path = "window/sway.rs"]
+mod sway;
+#[cfg(target_os = "linux")]
+#[path = "window/wayland_native.rs"]
+pub(crate) mod wayland;
+#[cfg(target_os = "linux")]
 #[path = "window/x11_native.rs"]
-mod x11_imp;
+pub(crate) mod x11_imp;
 #[cfg(target_os = "linux")]
 use x11_imp as imp;
 #[cfg(target_os = "macos")]
@@ -217,9 +221,9 @@ pub struct WindowInfo {
     /// Bounded, sanitized application label (executable stem, bundle name or
     /// WM_CLASS class).
     pub app: String,
-    /// Owning process id.
+    /// Owning process id, or zero if the backend does not expose one.
     pub pid: u32,
-    /// Outer window rectangle.
+    /// Outer window rectangle; empty if the backend does not expose geometry.
     pub bounds: WindowBounds,
     /// Whether this window is focused/active at snapshot time.
     pub focused: bool,
@@ -389,6 +393,12 @@ pub enum WindowCapability {
         /// Display-safe reason.
         reason: String,
     },
+    /// The user needs to grant operating-system access.
+    PermissionRequired { reason: String },
+    /// A compositor protocol or desktop integration is needed.
+    IntegrationRequired { reason: String },
+    /// The native service cannot currently be reached.
+    TemporarilyUnavailable { reason: String },
 }
 
 impl WindowCapability {
@@ -408,6 +418,9 @@ impl WindowCapability {
             Self::Available => "available",
             Self::Unsupported { .. } => "unsupported",
             Self::Degraded { .. } => "degraded",
+            Self::PermissionRequired { .. } => "permission-required",
+            Self::IntegrationRequired { .. } => "integration-required",
+            Self::TemporarilyUnavailable { .. } => "temporarily-unavailable",
         }
     }
 
@@ -415,7 +428,11 @@ impl WindowCapability {
     pub fn reason(&self) -> Option<&str> {
         match self {
             Self::Available => None,
-            Self::Unsupported { reason } | Self::Degraded { reason } => Some(reason),
+            Self::Unsupported { reason }
+            | Self::Degraded { reason }
+            | Self::PermissionRequired { reason }
+            | Self::IntegrationRequired { reason }
+            | Self::TemporarilyUnavailable { reason } => Some(reason),
         }
     }
 }
@@ -594,6 +611,14 @@ impl std::error::Error for WindowError {}
 
 /// Reports what this host can attempt for window management.
 pub fn window_capabilities() -> WindowCapabilities {
+    #[cfg(target_os = "linux")]
+    if sway::selected() {
+        return sway::capabilities();
+    }
+    #[cfg(target_os = "linux")]
+    if x11_imp::is_wayland() {
+        return wayland::capabilities();
+    }
     imp::capabilities()
 }
 
@@ -602,6 +627,14 @@ pub fn window_capabilities() -> WindowCapabilities {
 /// The launcher's own windows are omitted. Titles and application labels are
 /// bounded and control characters are removed.
 pub fn list_windows() -> Result<Vec<WindowInfo>, WindowError> {
+    #[cfg(target_os = "linux")]
+    if sway::selected() {
+        return sway::list();
+    }
+    #[cfg(target_os = "linux")]
+    if x11_imp::is_wayland() {
+        return wayland::list();
+    }
     imp::list()
 }
 
@@ -616,6 +649,14 @@ pub fn perform_window_action(id: u64, action: WindowAction) -> Result<WindowOutc
         return Err(WindowError::Invalid {
             reason: "window id must not be zero".to_owned(),
         });
+    }
+    #[cfg(target_os = "linux")]
+    if sway::selected() {
+        return sway::perform(id, action);
+    }
+    #[cfg(target_os = "linux")]
+    if x11_imp::is_wayland() {
+        return wayland::perform(id, action);
     }
     imp::perform(id, action)
 }

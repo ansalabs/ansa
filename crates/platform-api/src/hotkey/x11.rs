@@ -8,8 +8,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
-use x11rb::protocol::xkb::{BoolCtrl, ConnectionExt as _, PerClientFlag, ID};
-use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Mapping, ModMask};
+use x11rb::protocol::xkb::{
+    BoolCtrl, ConnectionExt as _, EventType, MapPart, PerClientFlag, SelectEventsAux, ID,
+};
+use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Mapping, ModMask, Window};
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 
@@ -29,7 +31,7 @@ impl Registration {
         let worker = thread::Builder::new()
             .name("ansa-hotkey-x11".into())
             .spawn(move || {
-                let (connection, keycode) = match reserve(binding, deadline) {
+                let (connection, root, mut keycode) = match reserve(binding, deadline) {
                     Ok(route) => route,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -40,6 +42,7 @@ impl Registration {
                     return;
                 }
                 let mut down = false;
+                let mut last_press = None;
                 loop {
                     match stopped.recv_timeout(Duration::from_millis(16)) {
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
@@ -50,6 +53,7 @@ impl Registration {
                         .set_deadline(Instant::now() + Duration::from_millis(100));
                     // Only bounded work per iteration so stop isn't starved by
                     // unrelated events, server failure or busy clients.
+                    let mut mapping_changed = false;
                     for _ in 0..64 {
                         match connection.poll_for_event() {
                             Ok(Some(Event::KeyPress(event)))
@@ -57,6 +61,7 @@ impl Registration {
                             {
                                 if !down {
                                     down = true;
+                                    last_press = Some(Instant::now());
                                     delivery.call();
                                 }
                             }
@@ -68,13 +73,52 @@ impl Registration {
                             Ok(Some(Event::MappingNotify(event)))
                                 if event.request != Mapping::POINTER =>
                             {
-                                return
+                                mapping_changed = true;
+                                break;
+                            }
+                            Ok(Some(Event::XkbMapNotify(_) | Event::XkbNewKeyboardNotify(_))) => {
+                                mapping_changed = true;
+                                break;
                             }
                             Ok(Some(_)) => {}
                             Ok(None) => break,
                             Err(_) => return,
                         }
                     }
+                    if !mapping_changed {
+                        // A release can be lost across a focus change. Once the
+                        // press is old enough to be a real hold, ask the server
+                        // whether the key is still down; clear a stuck latch.
+                        if down
+                            && last_press.is_some_and(|pressed| {
+                                pressed.elapsed() > Duration::from_millis(250)
+                            })
+                            && !key_is_down(&connection, keycode)
+                        {
+                            down = false;
+                            last_press = None;
+                        }
+                        continue;
+                    }
+                    // A mapping notification ends this drain early. The old
+                    // passive grabs are tied to keycodes; release them before
+                    // resolving the symbolic binding against the new map.
+                    connection
+                        .stream()
+                        .set_deadline(Instant::now() + X11_TIMEOUT);
+                    if connection
+                        .ungrab_key(keycode, root, ModMask::ANY)
+                        .map_err(unavailable)
+                        .and_then(|cookie| cookie.check().map_err(unavailable))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let Ok(new_keycode) = grab_binding(&connection, root, binding) else {
+                        return;
+                    };
+                    keycode = new_keycode;
+                    down = false;
                 }
             })
             .map_err(|error| {
@@ -125,10 +169,12 @@ fn unavailable(error: impl std::fmt::Display) -> HotkeyError {
     HotkeyError::Unavailable(format!("X11 shortcut unavailable: {error}"))
 }
 
-fn reserve(binding: HotkeyBinding, deadline: Instant) -> Result<(XConnection, u8), HotkeyError> {
+fn reserve(
+    binding: HotkeyBinding,
+    deadline: Instant,
+) -> Result<(XConnection, Window, u8), HotkeyError> {
     let (conn, screen) = connect(deadline).map_err(unavailable)?;
-    let setup = conn.setup();
-    let root = setup.roots[screen].root;
+    let root = conn.setup().roots[screen].root;
     // A held shortcut should deliver one summon. Refuse the route if XKB
     // cannot give us real release events (not legacy repeat release/press pairs).
     if !conn
@@ -161,6 +207,29 @@ fn reserve(binding: HotkeyBinding, deadline: Instant) -> Result<(XConnection, u8
             "X11 did not enable XKB auto-repeat detection",
         ));
     }
+    let events = EventType::MAP_NOTIFY | EventType::NEW_KEYBOARD_NOTIFY;
+    let map_parts = MapPart::KEY_SYMS | MapPart::MODIFIER_MAP | MapPart::VIRTUAL_MOD_MAP;
+    conn.xkb_select_events(
+        u16::from(ID::USE_CORE_KBD),
+        0u8.into(),
+        events,
+        map_parts,
+        map_parts,
+        &SelectEventsAux::new(),
+    )
+    .map_err(unavailable)?
+    .check()
+    .map_err(unavailable)?;
+    let keycode = grab_binding(&conn, root, binding)?;
+    Ok((conn, root, keycode))
+}
+
+fn grab_binding(
+    conn: &XConnection,
+    root: Window,
+    binding: HotkeyBinding,
+) -> Result<u8, HotkeyError> {
+    let setup = conn.setup();
     let first = setup.min_keycode;
     let count = setup
         .max_keycode
@@ -288,7 +357,19 @@ fn reserve(binding: HotkeyBinding, deadline: Instant) -> Result<(XConnection, u8
         }
         subset = (subset - 1) & locks;
     }
-    Ok((conn, keycode))
+    Ok(keycode)
+}
+
+fn key_is_down(conn: &XConnection, keycode: u8) -> bool {
+    conn.query_keymap()
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some_and(|reply| key_bitmap_contains(&reply.keys, keycode))
+}
+
+fn key_bitmap_contains(keys: &[u8; 32], keycode: u8) -> bool {
+    keys.get(usize::from(keycode) / 8)
+        .is_some_and(|byte| byte & (1u8 << (keycode % 8)) != 0)
 }
 
 fn keysym(key: Key) -> u32 {
@@ -310,5 +391,20 @@ fn keysym(key: Key) -> u32 {
         Key::Down => 0xff54,
         Key::Left => 0xff51,
         Key::Right => 0xff53,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keymap_bitmap_reports_the_requested_keycode_only() {
+        let mut keys = [0u8; 32];
+        keys[9] = 0b0000_0010;
+        assert!(key_bitmap_contains(&keys, 73));
+        assert!(!key_bitmap_contains(&keys, 72));
+        assert!(!key_bitmap_contains(&keys, 74));
+        assert!(!key_bitmap_contains(&[0u8; 32], 73));
     }
 }

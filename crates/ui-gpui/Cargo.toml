@@ -13,8 +13,6 @@ upstream-candidate = ["ansa-ui-components/upstream-candidate"]
 gpui.workspace = true
 async-channel = "=2.5.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
-url = "2"
-zed-reqwest = { version = "0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls", "gzip", "http2"] }
 ansa-ui-components = { path = "../ui-components" }
 ansa-core = { path = "../core" }
 ansa-domain = { path = "../domain" }

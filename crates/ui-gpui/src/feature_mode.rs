@@ -8,11 +8,11 @@
 //! the shell does not need a new `CommandKind` for UI navigation. Global search
 //! still sees the same features through `ansa_alpha` providers.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use ansa_alpha::window_provider;
 use ansa_alpha::{
     ScriptService, SnippetService, clipboard_provider, script_provider, snippet_provider,
@@ -34,7 +34,7 @@ use gpui::{ClipboardItem, Context, Entity, Focusable, RenderImage, Window};
 use crate::compat;
 use crate::views::clipboard::{
     ClipboardAction, ClipboardKind, ClipboardMode, ClipboardPreview, ClipboardRow, ClipboardStatus,
-    ClipboardTypeFilter, ImagePreview, LinkPreview, LinkPreviewStatus,
+    ClipboardTypeFilter, ImagePreview,
 };
 use crate::views::scripts::{
     ScriptAction, ScriptConsoleEvent, ScriptIntent, ScriptRow, ScriptsMode,
@@ -345,21 +345,6 @@ impl FeatureKind {
         }
     }
 
-    pub(crate) fn hint(self) -> &'static str {
-        match self {
-            Self::Clipboard => {
-                "Enter inserts (copy-only fallback) · Ctrl+Shift+C copies · pin, delete (selected), clear, pause, resume, private on|off, delete <id>"
-            }
-            Self::Snippets => {
-                "Enter inserts · Ctrl+Shift+C copies · new <name> :: <body> · delete <name>"
-            }
-            Self::Scripts => {
-                "Enter runs or cancels · new <name> :: <program> [args] · delete <name> · cancel"
-            }
-            Self::Windows => "Search by window title or application",
-        }
-    }
-
     pub(crate) fn primary_label(self) -> &'static str {
         match self {
             Self::Clipboard => "Insert",
@@ -368,17 +353,33 @@ impl FeatureKind {
             Self::Windows => "Focus",
         }
     }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Clipboard => "Search clipboard history · Enter copies the selected entry",
+            Self::Snippets => "Search snippets · Enter uses the selected snippet",
+            Self::Scripts => "Search scripts · Enter runs the selected script",
+            Self::Windows => "Search by window title or application",
+        }
+    }
 }
 
 /// Splits an explicit feature prefix from the rest of the root query.
 pub(crate) fn feature_prefix(query: &str) -> Option<(FeatureKind, &str)> {
     let (head, rest) = query.split_once(' ').unwrap_or((query, ""));
-    if cfg!(windows) && head.eq_ignore_ascii_case("window") {
+    if cfg!(any(windows, target_os = "linux", target_os = "macos"))
+        && head.eq_ignore_ascii_case("window")
+    {
         let (second, filter) = rest.split_once(' ').unwrap_or((rest, ""));
+        // The settings command's title begins with the mode prefix; typing it
+        // must execute the command rather than open an empty window browser.
+        if rest.eq_ignore_ascii_case("management settings") {
+            return None;
+        }
         if second.eq_ignore_ascii_case("management") {
             return Some((FeatureKind::Windows, filter));
         }
-        if !rest.contains('|') {
+        if cfg!(windows) && !rest.contains('|') {
             return None;
         }
     }
@@ -573,13 +574,27 @@ pub(crate) struct LocalFeatures {
     pub(crate) snippets: Option<SnippetService>,
     pub(crate) scripts: Option<ScriptService>,
     pub(crate) clipboard: Option<ClipboardService>,
+    clipboard_replay_running: bool,
+    #[cfg(not(windows))]
+    clipboard_capture_running: bool,
+    #[cfg(not(windows))]
+    clipboard_capture_generation: u64,
     pub(crate) runner: ScriptRunner,
     pub(crate) windows: Vec<WindowInfo>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unix_window_commands: Vec<&'static str>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unix_window_settings: ansa_alpha::window_settings::WindowSettings,
+    #[cfg(target_os = "linux")]
+    pub(crate) x11_placement_target:
+        Option<ansa_platform_api::window::management::X11PlacementTarget>,
+    #[cfg(target_os = "macos")]
+    macos_placement_target: Option<u64>,
     #[cfg(windows)]
     window_snapshot_generation: u64,
     #[cfg(windows)]
     pub(crate) window_notice: Option<String>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(crate) window_menu: Option<crate::window_surface::WindowMenu>,
     #[cfg(windows)]
     pub(crate) window_config: crate::window_editor::WindowConfig,
@@ -598,11 +613,9 @@ pub(crate) struct LocalFeatures {
     form_generation: u64,
     pub(crate) collection_notice: Option<String>,
     notice_generation: u64,
-    pub(crate) link_cache: HashMap<String, LinkPreview>,
     image_previews: VecDeque<(u64, Option<Arc<RenderImage>>)>,
     image_preview_running: bool,
     image_preview_generation: u64,
-    pub(crate) link_loading: HashSet<String>,
     pub(crate) snippets_attempted: bool,
     pub(crate) scripts_attempted: bool,
     pub(crate) clipboard_attempted: bool,
@@ -615,13 +628,26 @@ impl Default for LocalFeatures {
             snippets: None,
             scripts: None,
             clipboard: None,
+            clipboard_replay_running: false,
+            #[cfg(not(windows))]
+            clipboard_capture_running: false,
+            #[cfg(not(windows))]
+            clipboard_capture_generation: 0,
             runner: ScriptRunner::new(),
             windows: Vec::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            unix_window_commands: Vec::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            unix_window_settings: Default::default(),
+            #[cfg(target_os = "linux")]
+            x11_placement_target: None,
+            #[cfg(target_os = "macos")]
+            macos_placement_target: None,
             #[cfg(windows)]
             window_snapshot_generation: 0,
             #[cfg(windows)]
             window_notice: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             window_menu: None,
             #[cfg(windows)]
             window_config: Default::default(),
@@ -640,17 +666,20 @@ impl Default for LocalFeatures {
             form_generation: 0,
             collection_notice: None,
             notice_generation: 0,
-            link_cache: HashMap::new(),
             image_previews: VecDeque::new(),
             image_preview_running: false,
             image_preview_generation: 0,
-            link_loading: HashSet::new(),
             snippets_attempted: false,
             scripts_attempted: false,
             clipboard_attempted: false,
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) type UnixWindowTarget = u64;
+#[cfg(target_os = "linux")]
+pub(crate) type UnixWindowTarget = ansa_platform_api::window::management::X11PlacementTarget;
 
 pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
@@ -662,13 +691,13 @@ fn clipboard_rows(matches: &[ansa_clipboard::ClipboardMatch]) -> Vec<ClipboardRo
     matches
         .iter()
         .map(|hit| {
-            let kind = if hit.item.format == ansa_clipboard::ClipboardFormat::Image {
-                crate::views::clipboard::ClipboardKind::Image
-            } else {
-                crate::views::clipboard::ClipboardKind::from_text(&hit.preview)
+            let kind = match hit.item.format {
+                ansa_clipboard::ClipboardFormat::Image => ClipboardKind::Image,
+                ansa_clipboard::ClipboardFormat::FileList => ClipboardKind::Files,
+                ansa_clipboard::ClipboardFormat::Text => ClipboardKind::from_text(&hit.preview),
             };
             let label = match kind {
-                crate::views::clipboard::ClipboardKind::Image => hit.item.summary.label(),
+                ClipboardKind::Image | ClipboardKind::Files => hit.item.summary.label(),
                 _ => one_line(&hit.preview, 120),
             };
             let (characters, dimensions) = match hit.item.summary {
@@ -821,9 +850,188 @@ impl crate::Launcher {
                 &[],
                 &self.local.window_config.settings,
             ));
-        #[cfg(not(windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.rebuild_unix_window_provider();
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         self.registry
             .register_provider(window_provider(&self.local.windows));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn remember_x11_placement_target(
+        &mut self,
+        capture: Option<ansa_platform_api::window::management::X11PlacementTarget>,
+        commands: Vec<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.local.x11_placement_target = capture;
+        self.set_unix_window_commands(commands, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn remember_macos_placement_target(&mut self, cx: &mut Context<Self>) {
+        use ansa_platform_api::window::management::{
+            capture_macos_placement_target, macos_command_ids,
+        };
+        self.local.macos_placement_target = capture_macos_placement_target().ok().flatten();
+        self.set_unix_window_commands(macos_command_ids().unwrap_or_default(), cx);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn load_unix_window_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(driver) = self.driver.as_ref() {
+            match ansa_alpha::window_settings::WindowSettings::load(driver) {
+                Ok((settings, _)) => self.local.unix_window_settings = settings,
+                Err(error) => self.local.warning = Some(error),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        self.set_unix_window_commands(
+            ansa_platform_api::window::management::macos_command_ids().unwrap_or_default(),
+            cx,
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let probe = cx.background_executor().spawn(async {
+                ansa_platform_api::window::management::x11_command_ids().unwrap_or_default()
+            });
+            cx.spawn(async move |this, cx| {
+                let commands = probe.await;
+                let _ = this.update(cx, |this, cx| this.set_unix_window_commands(commands, cx));
+            })
+            .detach();
+        }
+        self.rebuild_unix_window_provider();
+        self.register_unix_window_shortcuts(cx);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn set_unix_window_commands(&mut self, commands: Vec<&'static str>, cx: &mut Context<Self>) {
+        if commands != self.local.unix_window_commands {
+            self.local.unix_window_commands = commands;
+            self.rebuild_unix_window_provider();
+            self.register_unix_window_shortcuts(cx);
+            self.resync_search();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn unix_operation(&self, id: &str) -> Option<ansa_platform_api::window::management::Operation> {
+        let commands = &self.local.unix_window_commands;
+        let settings = &self.local.unix_window_settings;
+        (commands.contains(&id) || (!commands.is_empty() && settings.presets.contains_key(id)))
+            .then(|| settings.operation(id))
+            .flatten()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn register_unix_window_shortcuts(&mut self, cx: &mut Context<Self>) {
+        use ansa_platform_api::hotkey::{HotkeyBinding, HotkeyRegistration};
+        use std::time::{Duration, Instant};
+
+        let configured = self
+            .local
+            .unix_window_settings
+            .commands
+            .iter()
+            .filter(|(id, preferences)| {
+                !preferences.hotkey.trim().is_empty() && self.unix_operation(id).is_some()
+            })
+            .map(|(id, preferences)| (id.clone(), preferences.hotkey.clone()))
+            .collect::<Vec<_>>();
+        self.native_host.window_shortcuts.clear();
+        if configured.is_empty() {
+            return;
+        }
+
+        let (sender, receiver) = async_channel::bounded(8);
+        for (id, chord) in configured {
+            let event_id = id.clone();
+            let sender = sender.clone();
+            let result = HotkeyBinding::parse(&chord).and_then(|binding| {
+                HotkeyRegistration::register_binding(binding, move |event| {
+                    let _ = sender.try_send((event_id.clone(), Instant::now(), event));
+                })
+            });
+            match result {
+                Ok(registration) => {
+                    self.native_host.window_shortcuts.insert(id, registration);
+                }
+                Err(error) => {
+                    self.local.warning = Some(format!("Window shortcut {chord} ({id}): {error}"))
+                }
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            while let Ok((id, time, event)) = receiver.recv().await {
+                if time.elapsed() > Duration::from_secs(1) {
+                    continue;
+                }
+                let request = this.update(cx, |this, _| {
+                    if !this
+                        .native_host
+                        .window_shortcuts
+                        .get(&id)
+                        .is_some_and(|registration| registration.accepts(event))
+                    {
+                        return None;
+                    }
+                    Some((
+                        this.unix_operation(&id)?,
+                        this.local.unix_window_settings.placement_preferences(),
+                    ))
+                });
+                match request {
+                    Err(_) => break,
+                    Ok(None) => {}
+                    Ok(Some((operation, preferences))) => {
+                        #[cfg(target_os = "macos")]
+                        let result = {
+                            use ansa_platform_api::window::management as backend;
+                            backend::capture_macos_window_target().and_then(|target| {
+                                backend::apply_macos_placement(
+                                    target.ok_or_else(no_unix_target)?,
+                                    operation,
+                                    preferences,
+                                )
+                            })
+                        };
+                        #[cfg(target_os = "linux")]
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                use ansa_platform_api::window::management as backend;
+                                let target = backend::capture_x11_placement_target()?
+                                    .ok_or_else(no_unix_target)?;
+                                backend::apply_x11_with_preferences(&target, operation, preferences)
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.notify_collection(window_outcome_message(result), cx)
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn rebuild_unix_window_provider(&mut self) {
+        if let Some(FeatureMode::Windows(mode)) = &mut self.local.mode
+            && mode.catalog
+        {
+            mode.configure_unix_catalog(
+                &self.local.unix_window_commands,
+                &self.local.unix_window_settings,
+            );
+        }
+        self.registry
+            .register_provider(ansa_alpha::unix_window_provider(
+                &self.local.windows,
+                &self.local.unix_window_commands,
+                &self.local.unix_window_settings,
+            ));
     }
 
     /// Refreshes the cached window snapshot used by the provider and mode.
@@ -879,16 +1087,71 @@ impl crate::Launcher {
         }
     }
 
-    /// Polls the native clipboard and refreshes the history surface when a new
-    /// item is stored. Called from a UI-thread timer, never from render.
+    /// Schedule a native clipboard observation outside the render path.
     pub(crate) fn poll_clipboard(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            let Some(service) = self.local.clipboard.as_mut() else {
+                return;
+            };
+            let result = service.poll(unix_now());
+            self.finish_clipboard_capture(result, cx);
+        }
+        #[cfg(not(windows))]
+        {
+            if self.local.clipboard_capture_running {
+                return;
+            }
+            let Some(request) = self
+                .local
+                .clipboard
+                .as_mut()
+                .and_then(|service| service.store_mut().prepare_native_capture().ok())
+            else {
+                return;
+            };
+            self.local.clipboard_capture_running = true;
+            let generation = self.local.clipboard_capture_generation;
+            let task = cx
+                .background_executor()
+                .spawn(async move { request.read() });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.local.clipboard_capture_running = false;
+                    if generation != this.local.clipboard_capture_generation {
+                        return;
+                    }
+                    let result = match result {
+                        Ok(Some(snapshot)) => {
+                            let Some(service) = this.local.clipboard.as_mut() else {
+                                return;
+                            };
+                            service
+                                .store_mut()
+                                .commit_native_capture(snapshot, unix_now())
+                        }
+                        Ok(None) => Ok(ansa_clipboard::CaptureReport::Duplicate),
+                        Err(error) => Err(error),
+                    };
+                    this.finish_clipboard_capture(result, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn finish_clipboard_capture(
+        &mut self,
+        result: Result<ansa_clipboard::CaptureReport, ansa_clipboard::ClipboardError>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(service) = self.local.clipboard.as_mut() else {
             return;
         };
         let mut stored = false;
-        let mut stored_text = None;
-        match service.poll(unix_now()) {
-            Ok(ansa_clipboard::CaptureReport::Stored(record)) => {
+        match result {
+            Ok(ansa_clipboard::CaptureReport::Stored(_)) => {
                 self.local.warning = None;
                 if let Ok(matches) = service.search("", 80) {
                     self.registry
@@ -899,31 +1162,11 @@ impl crate::Launcher {
                     }
                 }
                 stored = true;
-                if record.item.format == ansa_clipboard::ClipboardFormat::Text {
-                    stored_text = Some(record.item.id);
-                }
             }
             Ok(_) => {}
             Err(error) => {
                 self.local.warning = Some(format!("Clipboard capture: {error}"));
             }
-        }
-        let prefetch = stored_text.and_then(|id| {
-            self.local.clipboard.as_mut().and_then(|service| {
-                let decrypted = service.store_mut().decrypt_item(id).ok()?;
-                let ClipboardContent::Text(text) = &decrypted.content else {
-                    return None;
-                };
-                let first = text.lines().next()?.trim();
-                let lower = first.to_ascii_lowercase();
-                (lower.starts_with("http://") || lower.starts_with("https://"))
-                    .then(|| first.to_owned())
-            })
-        });
-        if let Some(url) = prefetch {
-            // Prefetch the newest copied link so opening the history later is
-            // instant. Only one bounded fetch is started per new link.
-            self.start_link_preview_fetch(url, cx);
         }
         if stored {
             self.load_clipboard_preview(cx);
@@ -974,9 +1217,6 @@ impl crate::Launcher {
         if kind == FeatureKind::Clipboard {
             self.refresh_clipboard_rows(&rest, cx);
             self.warm_image_previews(cx);
-            if switching {
-                self.prefetch_visible_links(cx);
-            }
         }
     }
 
@@ -987,7 +1227,7 @@ impl crate::Launcher {
         self.local.snippet_menu = None;
         self.local.script_menu = None;
         self.local.form = None;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if !is_window_catalog(self.engine.query()) {
             self.local.window_menu = None;
         }
@@ -1075,7 +1315,21 @@ impl crate::Launcher {
                 FeatureMode::Scripts(mode)
             }
             FeatureKind::Windows => {
-                FeatureMode::Windows(WindowMode::open(is_window_catalog(self.engine.query())))
+                let mode = WindowMode::open(is_window_catalog(self.engine.query()));
+                #[cfg(not(windows))]
+                let mode = {
+                    let mut mode = mode;
+                    mode.use_catalog_artwork(&self.native_entries);
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if mode.catalog {
+                        mode.configure_unix_catalog(
+                            &self.local.unix_window_commands,
+                            &self.local.unix_window_settings,
+                        );
+                    }
+                    mode
+                };
+                FeatureMode::Windows(mode)
             }
         }
     }
@@ -1112,7 +1366,6 @@ impl crate::Launcher {
     }
 
     fn reveal_collection_selection(&self) {
-        #[cfg(windows)]
         if let Some(FeatureMode::Windows(mode)) = &self.local.mode {
             if let Some(index) = mode.rows().iter().position(|row| {
                 mode.selected()
@@ -1256,14 +1509,6 @@ impl crate::Launcher {
             text = text.chars().take(MAX_CLIPBOARD_PREVIEW_CHARS).collect();
         }
         let words = text.split_whitespace().count();
-        let link_url = (row.kind == ClipboardKind::Link)
-            .then(|| url.clone().unwrap_or_default())
-            .filter(|value| !value.is_empty());
-        let cached = link_url
-            .as_ref()
-            .and_then(|value| self.local.link_cache.get(value).cloned());
-        let link =
-            (row.kind == ClipboardKind::Link).then(|| cached.unwrap_or_else(LinkPreview::loading));
         let preview = ClipboardPreview {
             kind: row.kind,
             text,
@@ -1277,14 +1522,10 @@ impl crate::Launcher {
             last_copied_at: row.last_copied_at,
             copy_count: row.copy_count,
             pinned: row.pinned,
-            link,
             image: ImagePreview::Unavailable,
         };
         if let Some(FeatureMode::Clipboard(mode)) = self.local.mode.as_mut() {
             mode.set_preview(Some(preview));
-        }
-        if let Some(url) = link_url {
-            self.start_link_preview_fetch(url, cx);
         }
     }
 
@@ -1333,7 +1574,6 @@ impl crate::Launcher {
                 last_copied_at: row.last_copied_at,
                 copy_count: row.copy_count,
                 pinned: row.pinned,
-                link: None,
                 image,
             }));
         }
@@ -1446,135 +1686,6 @@ impl crate::Launcher {
         .detach();
     }
 
-    fn cache_link_preview(&mut self, url: String, preview: LinkPreview) {
-        // Bound session memory; previews are convenience data, not history.
-        if self.local.link_cache.len() >= 32 && !self.local.link_cache.contains_key(&url) {
-            let eviction = self
-                .local
-                .link_cache
-                .keys()
-                .find(|key| !self.local.link_loading.contains(*key))
-                .cloned();
-            if let Some(eviction) = eviction {
-                self.local.link_cache.remove(&eviction);
-            }
-        }
-        self.local.link_cache.insert(url, preview);
-    }
-
-    fn start_link_preview_fetch(&mut self, url: String, cx: &mut Context<Self>) {
-        if self.local.link_loading.contains(&url)
-            || self.local.link_cache.get(&url).is_some_and(|preview| {
-                preview
-                    .retry_after
-                    .is_none_or(|retry| retry > Instant::now())
-            })
-            || self.local.link_loading.len() >= 8
-        {
-            return;
-        }
-        self.local.link_loading.insert(url.clone());
-        let (sender, receiver) = async_channel::bounded(3);
-        let worker_url = url.clone();
-        std::thread::spawn(move || {
-            let mut send = |stage| {
-                let _ = sender.send_blocking(Ok(stage));
-            };
-            if let Err(error) = crate::link_preview::fetch(&worker_url, &mut send) {
-                let _ = sender.send_blocking(Err(error));
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            while let Ok(result) = receiver.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    match result {
-                        Ok(crate::link_preview::LinkStage::Metadata(metadata)) => {
-                            this.cache_link_preview(
-                                url.clone(),
-                                link_preview_from_metadata(metadata),
-                            );
-                        }
-                        Ok(crate::link_preview::LinkStage::Images(images)) => {
-                            if let Some(preview) = this.local.link_cache.get_mut(&url) {
-                                if images.image.is_some() {
-                                    preview.image = images.image;
-                                }
-                                if images.favicon.is_some() {
-                                    preview.favicon = images.favicon;
-                                }
-                                if images.artwork_failed {
-                                    preview.retry_after =
-                                        Some(Instant::now() + Duration::from_secs(10));
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            this.cache_link_preview(url.clone(), LinkPreview::failed(error));
-                        }
-                    }
-                    if let Some(FeatureMode::Clipboard(mode)) = this.local.mode.as_mut()
-                        && let Some(preview) = mode.preview_mut()
-                        && preview.url.as_deref() == Some(url.as_str())
-                    {
-                        preview.link = this.local.link_cache.get(&url).cloned();
-                        cx.notify();
-                    }
-                });
-            }
-            let _ = this.update(cx, |this, cx| {
-                this.local.link_loading.remove(&url);
-                let pending = match this.local.mode.as_ref() {
-                    Some(FeatureMode::Clipboard(mode)) => mode
-                        .preview()
-                        .and_then(|preview| preview.url.clone())
-                        .filter(|pending| pending != &url),
-                    _ => None,
-                };
-                if let Some(pending) = pending {
-                    this.start_link_preview_fetch(pending, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Prefetches a small, bounded set of visible link previews so selecting a
-    /// different row does not start from a cold network request.
-    pub(crate) fn prefetch_visible_links(&mut self, cx: &mut Context<Self>) {
-        let urls: Vec<String> = match self.local.mode.as_ref() {
-            Some(FeatureMode::Clipboard(mode)) => {
-                let selected = mode
-                    .selected()
-                    .filter(|row| row.kind == ClipboardKind::Link)
-                    .and_then(|row| row.url.clone());
-                let mut urls = Vec::new();
-                if let Some(url) = selected {
-                    urls.push(url);
-                }
-                for url in mode
-                    .visible_rows()
-                    .filter(|row| row.kind == ClipboardKind::Link)
-                    .filter_map(|row| row.url.clone())
-                {
-                    if urls.len() >= 8 {
-                        break;
-                    }
-                    if !urls.contains(&url) {
-                        urls.push(url);
-                    }
-                }
-                urls
-            }
-            _ => return,
-        };
-        for url in urls {
-            if self.local.link_loading.len() >= 8 {
-                break;
-            }
-            self.start_link_preview_fetch(url, cx);
-        }
-    }
-
     /// Whether the clipboard action menu is open.
     pub(crate) fn clipboard_menu_open(&self) -> bool {
         self.local.clipboard_menu.is_some()
@@ -1674,7 +1785,7 @@ impl crate::Launcher {
 
     /// Whether a snippet or script action menu is open.
     pub(crate) fn feature_menu_open(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if self.local.window_menu.is_some() {
             return true;
         }
@@ -1705,7 +1816,7 @@ impl crate::Launcher {
         let had_form = self.local.form.take().is_some();
         let had_menu =
             self.local.snippet_menu.take().is_some() | self.local.script_menu.take().is_some();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let had_menu = self.local.window_menu.take().is_some() | had_menu;
         if had_form {
             for input in &self.form_inputs {
@@ -1811,6 +1922,33 @@ impl crate::Launcher {
             Some(FeatureKind::Clipboard) => self.toggle_clipboard_menu(),
             Some(FeatureKind::Snippets) => self.local.snippet_menu = Some(0),
             Some(FeatureKind::Scripts) => self.local.script_menu = Some(0),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Some(FeatureKind::Windows) => {
+                if let Some(FeatureMode::Windows(mode)) = &self.local.mode
+                    && !mode.catalog
+                    && let Some(row) = mode.selected()
+                {
+                    #[cfg(target_os = "macos")]
+                    let target = Some(row.id);
+                    #[cfg(target_os = "linux")]
+                    let target =
+                        ansa_platform_api::window::management::capture_x11_window(row.id, row.pid)
+                            .ok()
+                            .flatten();
+                    if let Some(target) = target {
+                        self.local.window_menu = Some(crate::window_surface::WindowMenu::unix(
+                            target,
+                            row.title.clone(),
+                            &self.local.unix_window_commands,
+                        ));
+                    } else {
+                        self.notify_collection(
+                            "Could not validate the selected window for native actions.".into(),
+                            cx,
+                        );
+                    }
+                }
+            }
             #[cfg(windows)]
             Some(FeatureKind::Windows) => {
                 if let Some(FeatureMode::Windows(mode)) = &self.local.mode
@@ -1858,7 +1996,7 @@ impl crate::Launcher {
 
     pub(crate) fn filter_feature_actions(&mut self, query: &str) {
         self.local.feature_action_query = query.trim().to_lowercase();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let Some(menu) = self.local.window_menu.as_mut() {
             menu.selected = 0;
             menu.scroll.scroll_to_item(0);
@@ -1875,7 +2013,7 @@ impl crate::Launcher {
 
     /// Moves the open snippet/script action menu.
     pub(crate) fn feature_menu_navigate(&mut self, delta: i32) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if self.local.window_menu.is_some() {
             let len = self.window_menu_items().len();
             if let Some(menu) = self.local.window_menu.as_mut() {
@@ -1975,7 +2113,7 @@ impl crate::Launcher {
         if self.is_composing(cx) {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if self.local.window_menu.is_some() {
             self.execute_window_menu(window, cx);
             return;
@@ -2008,7 +2146,7 @@ impl crate::Launcher {
         cx.notify();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(crate) fn window_menu_items(&self) -> Vec<(String, crate::window_surface::MenuAction)> {
         let Some(menu) = &self.local.window_menu else {
             return Vec::new();
@@ -2023,6 +2161,179 @@ impl crate::Launcher {
             })
             .cloned()
             .collect()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn execute_window_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::window_surface::MenuAction;
+        use ansa_platform_api::window::management::{COMMANDS, Operation};
+
+        let Some(menu) = &self.local.window_menu else {
+            return;
+        };
+        let Some((_, action)) = self.window_menu_items().get(menu.selected).cloned() else {
+            return;
+        };
+        let (title, items) = match action {
+            #[cfg(target_os = "linux")]
+            MenuAction::Workspaces => {
+                if let Some(target) = menu.target.clone() {
+                    self.open_x11_workspace_menu(Some(target), window, cx);
+                }
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            MenuAction::SwitchWorkspaces => {
+                self.open_x11_workspace_menu(None, window, cx);
+                return;
+            }
+            #[cfg(target_os = "linux")]
+            MenuAction::SwitchWorkspace(selection) => {
+                self.run_x11_workspace_switch(selection, window, cx);
+                return;
+            }
+            MenuAction::Apply(operation) => {
+                let target = self.local.window_menu.take().expect("open menu").target;
+                self.focus_feature_search(window, cx);
+                if let Some(target) = target {
+                    self.run_unix_target(target, operation, window, cx);
+                }
+                return;
+            }
+            MenuAction::Layouts => {
+                let settings = &self.local.unix_window_settings;
+                let choices = COMMANDS
+                    .iter()
+                    .filter_map(|definition| {
+                        if !self.local.unix_window_commands.contains(&definition.id) {
+                            return None;
+                        }
+                        let operation @ Operation::Tile(_) = settings.operation(definition.id)?
+                        else {
+                            return None;
+                        };
+                        Some((definition.title.into(), MenuAction::Apply(operation)))
+                    })
+                    .chain(settings.presets.iter().filter_map(|(id, preset)| {
+                        Some((
+                            preset.name.clone(),
+                            MenuAction::Apply(settings.operation(id)?),
+                        ))
+                    }))
+                    .collect::<Vec<_>>();
+                ("Apply Window Layout", choices)
+            }
+            MenuAction::Grid => {
+                let grid = crate::window_surface::GridSelection::default();
+                if let Some(menu) = &mut self.local.window_menu {
+                    menu.grid = Some(grid);
+                }
+                (
+                    "Window Grid",
+                    vec![
+                        (
+                            "Apply Grid".into(),
+                            MenuAction::Apply(Operation::Tile(grid.region())),
+                        ),
+                        ("Save Grid as Custom Command".into(), MenuAction::SaveGrid),
+                    ],
+                )
+            }
+            MenuAction::SaveGrid => {
+                let Some(grid) = menu.grid else {
+                    return;
+                };
+                let result = self.update_unix_window_settings(cx, |settings| {
+                    let id = settings.allocate_id("preset");
+                    let name =
+                        format!("Custom Window Command {}", id.trim_start_matches("preset-"));
+                    settings.presets.insert(
+                        id,
+                        ansa_alpha::window_settings::CustomCommand {
+                            name: name.clone(),
+                            edges: grid.region().edges(),
+                            pixels: None,
+                            input: None,
+                            anchor: String::new(),
+                            display: None,
+                            ignore_gaps: false,
+                        },
+                    );
+                    format!("Saved {name}")
+                });
+                if result.is_ok() {
+                    self.local.window_menu = None;
+                    self.focus_feature_search(window, cx);
+                }
+                self.notify_collection(result.unwrap_or_else(|error| error), cx);
+                return;
+            }
+            MenuAction::WindowSettings => {
+                self.local.window_menu = None;
+                self.open_unix_window_settings(window, cx);
+                return;
+            }
+            MenuAction::SetPreference(preference) => {
+                let result = self.update_unix_window_settings(cx, |settings| {
+                    preference.apply(settings);
+                    "Window preferences saved".into()
+                });
+                if result.is_ok() {
+                    self.open_unix_window_settings(window, cx);
+                }
+                self.notify_collection(result.unwrap_or_else(|error| error), cx);
+                return;
+            }
+            MenuAction::Displays => {
+                #[cfg(target_os = "macos")]
+                let areas = ansa_platform_api::window::management::macos_work_areas();
+                #[cfg(target_os = "linux")]
+                let areas =
+                    ansa_platform_api::window::management::x11_work_areas().unwrap_or_default();
+                (
+                    "Move to Display",
+                    areas
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, area)| {
+                            (
+                                format!("Display {} · {}×{}", index + 1, area.width, area.height),
+                                MenuAction::Apply(Operation::Display(area)),
+                            )
+                        })
+                        .collect(),
+                )
+            }
+        };
+        if let Some(menu) = &mut self.local.window_menu {
+            menu.title = title.into();
+            menu.items = items;
+            menu.selected = 0;
+            menu.scroll.scroll_to_item(0);
+        }
+        self.local.feature_action_query.clear();
+        self.action_input
+            .update(cx, |input, cx| input.clear(window, cx));
+        cx.notify();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn select_unix_grid_cell(
+        &mut self,
+        cell: [u8; 2],
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::window_surface::MenuAction;
+        use ansa_platform_api::window::management::Operation;
+        if let Some(menu) = &mut self.local.window_menu
+            && let Some(grid) = &mut menu.grid
+            && let Some((_, apply)) = menu.items.first_mut()
+        {
+            grid.select(cell);
+            *apply = MenuAction::Apply(Operation::Tile(grid.region()));
+            cx.notify();
+        }
     }
 
     #[cfg(windows)]
@@ -2929,7 +3240,12 @@ impl crate::Launcher {
                 window.minimize_window();
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        if self.native_host.lifecycle.backend == ansa_platform_api::host_lifecycle::HostBackend::X11
+        {
+            self.dismiss(true, window, cx);
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (window, cx);
         }
@@ -2975,6 +3291,11 @@ impl crate::Launcher {
                 cx.notify();
             }
             ClipboardMenuAction::Clear => {
+                #[cfg(not(windows))]
+                {
+                    self.local.clipboard_capture_generation =
+                        self.local.clipboard_capture_generation.wrapping_add(1);
+                }
                 if let Some(service) = self.local.clipboard.as_mut() {
                     let _ = service.clear();
                 }
@@ -2983,6 +3304,11 @@ impl crate::Launcher {
                 cx.notify();
             }
             ClipboardMenuAction::Pause => {
+                #[cfg(not(windows))]
+                {
+                    self.local.clipboard_capture_generation =
+                        self.local.clipboard_capture_generation.wrapping_add(1);
+                }
                 let paused = self
                     .local
                     .clipboard
@@ -2997,6 +3323,11 @@ impl crate::Launcher {
                 cx.notify();
             }
             ClipboardMenuAction::Private => {
+                #[cfg(not(windows))]
+                {
+                    self.local.clipboard_capture_generation =
+                        self.local.clipboard_capture_generation.wrapping_add(1);
+                }
                 let private = self
                     .local
                     .clipboard
@@ -3016,9 +3347,6 @@ impl crate::Launcher {
             }
             ClipboardMenuAction::Refresh => {
                 self.clear_image_previews(cx);
-                self.local
-                    .link_cache
-                    .retain(|url, _| self.local.link_loading.contains(url));
                 self.refresh_clipboard_rows("", cx);
                 self.rebuild_feature_providers();
                 cx.notify();
@@ -3041,7 +3369,7 @@ impl crate::Launcher {
     }
 
     /// Copy-only action for the selected feature row.
-    pub(crate) fn feature_copy(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn feature_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(kind) = self.local.mode.as_ref().map(FeatureMode::kind) else {
             return false;
         };
@@ -3052,7 +3380,7 @@ impl crate::Launcher {
                     _ => None,
                 };
                 if let Some(ClipboardAction::Copy { id }) = action {
-                    self.clipboard_action(id, window, cx);
+                    self.clipboard_action(id, false, window, cx);
                     return true;
                 }
             }
@@ -3146,6 +3474,16 @@ impl crate::Launcher {
                     }
                     self.execute_window_command(command.id.local(), window, cx);
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if command.id.as_str() == ansa_alpha::WINDOW_CATALOG_COMMAND_ID {
+                    self.set_window_query("window management ", window, cx);
+                    return;
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if command.search_role == ansa_domain::SearchRole::WindowManagement {
+                    self.execute_unix_window_command(command.id.local(), window, cx);
+                    return;
+                }
                 #[cfg(not(windows))]
                 if let Ok(id) = command.id.local().parse::<u64>() {
                     self.status = match perform_window_action(id, WindowAction::Focus) {
@@ -3162,23 +3500,344 @@ impl crate::Launcher {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn execute_unix_window_command(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ansa_alpha::window_settings::{apply_unix_layout, capture_unix_layout};
+
+        #[cfg(target_os = "linux")]
+        if self.local.unix_window_commands.contains(&id) {
+            use ansa_platform_api::window::management::X11WorkspaceSelection;
+            match id {
+                "switch-workspace" => {
+                    self.open_x11_workspace_menu(None, window, cx);
+                    return;
+                }
+                "move-to-workspace" => {
+                    if let Some(target) = self.local.x11_placement_target.clone() {
+                        self.open_x11_workspace_menu(Some(target), window, cx);
+                    } else {
+                        self.notify_collection(
+                            "Focus a window and summon ANSA before moving it to a workspace."
+                                .into(),
+                            cx,
+                        );
+                    }
+                    return;
+                }
+                "switch-next-workspace" | "switch-previous-workspace" => {
+                    let step = if id == "switch-next-workspace" { 1 } else { -1 };
+                    self.run_x11_workspace_switch(X11WorkspaceSelection::Step(step), window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(operation) = self.unix_operation(id) {
+            self.run_unix_placement(operation, window, cx);
+            return;
+        }
+        if !self.local.unix_window_commands.contains(&"left-half") {
+            self.notify_collection(
+                "This window command is not available in this session.".into(),
+                cx,
+            );
+            return;
+        }
+        if id == "settings" {
+            self.open_unix_window_settings(window, cx);
+        } else if id == "capture-layout" {
+            if self.driver.is_none() {
+                self.notify_collection("Window settings storage is not available.".into(), cx);
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            self.save_unix_layout(capture_unix_layout(), cx);
+            #[cfg(target_os = "linux")]
+            {
+                let task = cx
+                    .background_executor()
+                    .spawn(async { capture_unix_layout() });
+                cx.spawn(async move |this, cx| {
+                    let captured = task.await;
+                    let _ = this.update(cx, |this, cx| this.save_unix_layout(captured, cx));
+                })
+                .detach();
+            }
+        } else if let Some(layout) = self.local.unix_window_settings.layouts.get(id).cloned()
+            && !self
+                .local
+                .unix_window_settings
+                .commands
+                .get(id)
+                .is_some_and(|prefs| prefs.disabled)
+        {
+            let message = |result: Result<(), String>| {
+                result
+                    .err()
+                    .unwrap_or_else(|| "Saved window layout applied".into())
+            };
+            #[cfg(target_os = "macos")]
+            self.notify_collection(message(apply_unix_layout(&layout)), cx);
+            #[cfg(target_os = "linux")]
+            {
+                if let Err(error) = self.dismiss_x11(true, window, cx) {
+                    self.notify_collection(format!("Could not dismiss ANSA: {error}"), cx);
+                    return;
+                }
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { apply_unix_layout(&layout) });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| this.notify_collection(message(result), cx));
+                })
+                .detach();
+            }
+        } else {
+            self.notify_collection("This saved window layout is not available.".into(), cx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_x11_workspace_menu(
+        &mut self,
+        target: Option<UnixWindowTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::window_surface::{MenuAction, WindowMenu};
+        use ansa_platform_api::window::management::{
+            Operation, X11WorkspaceSelection, x11_workspaces,
+        };
+        let workspaces = match x11_workspaces() {
+            Ok(workspaces) => workspaces,
+            Err(error) => {
+                self.notify_collection(error.to_string(), cx);
+                return;
+            }
+        };
+        let moving = target.is_some();
+        self.local.window_menu = Some(WindowMenu {
+            target,
+            grid: None,
+            title: if moving {
+                "Move Window to Workspace"
+            } else {
+                "Switch to Workspace"
+            }
+            .into(),
+            selected: 0,
+            scroll: gpui::ScrollHandle::new(),
+            items: workspaces
+                .names
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let index = index as u32;
+                    let current = if index == workspaces.current {
+                        " · Current"
+                    } else {
+                        ""
+                    };
+                    let action = if moving {
+                        MenuAction::Apply(Operation::Workspace(index))
+                    } else {
+                        MenuAction::SwitchWorkspace(X11WorkspaceSelection::Index(index))
+                    };
+                    (format!("{} · {name}{current}", index + 1), action)
+                })
+                .collect(),
+        });
+        self.local.feature_action_query.clear();
+        self.action_input
+            .update(cx, |input, cx| input.clear(window, cx));
+        compat::focus(window, &self.action_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_x11_workspace_switch(
+        &mut self,
+        selection: ansa_platform_api::window::management::X11WorkspaceSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.dismiss_x11(false, window, cx) {
+            self.notify_collection(format!("Could not dismiss ANSA: {error}"), cx);
+            return;
+        }
+        self.local.window_menu = None;
+        let task = cx.background_executor().spawn(async move {
+            ansa_platform_api::window::management::switch_x11_workspace(selection)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.notify_collection(window_outcome_message(result), cx);
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn open_unix_window_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.local.window_menu = Some(crate::window_surface::WindowMenu::unix_settings(
+            &self.local.unix_window_settings,
+        ));
+        self.local.feature_action_query.clear();
+        self.action_input
+            .update(cx, |input, cx| input.clear(window, cx));
+        compat::focus(window, &self.action_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn save_unix_layout(
+        &mut self,
+        captured: Result<Vec<ansa_alpha::window_settings::LayoutWindow>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        use ansa_alpha::window_settings::SavedLayout;
+        let result = captured.and_then(|windows| {
+            if windows.is_empty() {
+                return Err("No eligible open windows to save.".into());
+            }
+            self.update_unix_window_settings(cx, |settings| {
+                let id = settings.allocate_id("layout");
+                let name = format!("Saved Window Layout {}", id.trim_start_matches("layout-"));
+                settings.layouts.insert(
+                    id,
+                    SavedLayout {
+                        name: name.clone(),
+                        windows,
+                    },
+                );
+                format!("Saved {name}")
+            })
+        });
+        self.notify_collection(result.unwrap_or_else(|error| error), cx);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn update_unix_window_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut ansa_alpha::window_settings::WindowSettings) -> String,
+    ) -> Result<String, String> {
+        use ansa_alpha::window_settings::WindowSettings;
+        let driver = self
+            .driver
+            .as_ref()
+            .ok_or("Window settings storage is not available.")?;
+        let (mut settings, revision) = WindowSettings::load(driver)?;
+        let message = update(&mut settings);
+        settings.save(driver, revision)?;
+        self.local.unix_window_settings = settings;
+        self.rebuild_unix_window_provider();
+        self.register_unix_window_shortcuts(cx);
+        self.resync_search();
+        Ok(message)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn run_unix_placement(
+        &mut self,
+        operation: ansa_platform_api::window::management::Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "linux")]
+        let target = self.local.x11_placement_target.clone();
+        #[cfg(target_os = "macos")]
+        let target = self.local.macos_placement_target;
+        let Some(target) = target else {
+            self.notify_collection(
+                "Focus an application and use the global ANSA shortcut to capture a target.".into(),
+                cx,
+            );
+            return;
+        };
+        self.run_unix_target(target, operation, window, cx);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn run_unix_target(
+        &mut self,
+        target: UnixWindowTarget,
+        operation: ansa_platform_api::window::management::Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preferences = self.local.unix_window_settings.placement_preferences();
+        #[cfg(target_os = "macos")]
+        {
+            let result = ansa_platform_api::window::management::apply_macos_placement(
+                target,
+                operation,
+                preferences,
+            );
+            if matches!(
+                result,
+                Ok(ansa_platform_api::window::WindowOutcome::Applied)
+            ) {
+                self.dismiss(false, window, cx);
+            }
+            self.notify_collection(window_outcome_message(result), cx);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use ansa_platform_api::window::management::Operation;
+            let restore = !matches!(
+                operation,
+                Operation::Minimize
+                    | Operation::Close
+                    | Operation::Focus
+                    | Operation::Workspace(_)
+                    | Operation::WorkspaceStep(_)
+            );
+            if let Err(error) = self.dismiss_x11(restore, window, cx) {
+                self.notify_collection(format!("Could not dismiss ANSA: {error}"), cx);
+                return;
+            }
+            let task = cx.background_executor().spawn(async move {
+                ansa_platform_api::window::management::apply_x11_with_preferences(
+                    &target,
+                    operation,
+                    preferences,
+                )
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.notify_collection(window_outcome_message(result), cx);
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Copies the target of a provider command without inserting it.
     pub(crate) fn copy_feature_command(
         &mut self,
         command: &Command,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         match command.search_role {
-            ansa_domain::SearchRole::ClipboardText | ansa_domain::SearchRole::ClipboardImage => {
-                match command.id.local().parse::<u64>() {
-                    Ok(id) => {
-                        self.clipboard_action(id, window, cx);
-                        true
-                    }
-                    Err(_) => false,
+            ansa_domain::SearchRole::ClipboardText
+            | ansa_domain::SearchRole::ClipboardImage
+            | ansa_domain::SearchRole::ClipboardFiles => match command.id.local().parse::<u64>() {
+                Ok(id) => {
+                    self.clipboard_action(id, false, window, cx);
+                    true
                 }
-            }
+                Err(_) => false,
+            },
             ansa_domain::SearchRole::Snippet => {
                 self.copy_snippet(command.id.local(), cx);
                 true
@@ -3320,9 +3979,10 @@ impl crate::Launcher {
     }
 
     fn copy_clipboard_and_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.clipboard_action(id, window, cx) {
-            return;
-        }
+        self.clipboard_action(id, true, window, cx);
+    }
+
+    fn close_after_clipboard_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(windows, target_os = "macos"))]
         {
             if self.hotkey_registered() {
@@ -3333,40 +3993,76 @@ impl crate::Launcher {
             }
         }
         #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            let _ = (window, cx);
-        }
+        self.finish_quick_action(window, cx);
     }
 
-    fn clipboard_action(&mut self, id: u64, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn clipboard_action(
+        &mut self,
+        id: u64,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.local.clipboard_replay_running {
+            return;
+        }
         let Some(service) = self.local.clipboard.as_mut() else {
-            return false;
+            return;
         };
-        let store = service.store_mut();
-        let copied = store
-            .decrypt_item(id)
-            .map_err(|error| error.to_string())
-            .and_then(|item| {
-                #[cfg(windows)]
-                {
-                    copy_history_content(window, &item.content)
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = window;
-                    if let ClipboardContent::Text(text) = &item.content {
-                        store.expect_replayed_text(text);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        Ok(())
-                    } else {
-                        Err("copying this format is unsupported on this platform".to_owned())
-                    }
+        let item = match service.store_mut().decrypt_item(id) {
+            Ok(item) => item,
+            Err(error) => {
+                self.finish_clipboard_copy(id, Err(error.to_string()), cx);
+                return;
+            }
+        };
+        #[cfg(windows)]
+        let owner = match clipboard_owner_window(window) {
+            Ok(owner) => owner,
+            Err(error) => {
+                self.finish_clipboard_copy(id, Err(error), cx);
+                return;
+            }
+        };
+        self.local.clipboard_replay_running = true;
+        let token = self.engine.query_token();
+        let task = cx.background_executor().spawn(async move {
+            #[cfg(windows)]
+            return copy_history_content(owner, &item.content);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            return ansa_clipboard::write_clipboard_content(&item.content)
+                .map_err(|error| error.to_string());
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            Err("native clipboard replay is unavailable on this platform".to_owned())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let copied = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.local.clipboard_replay_running = false;
+                let same_view = token == this.engine.query_token() && this.visible;
+                if this.finish_clipboard_copy(id, copied, cx) && close && same_view {
+                    this.close_after_clipboard_copy(window, cx);
                 }
             });
+        })
+        .detach();
+    }
+
+    fn finish_clipboard_copy(
+        &mut self,
+        id: u64,
+        copied: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut close = false;
         self.status = match copied {
-            Ok(()) => match store.record_copy(id, unix_now()) {
-                Ok(_) => {
+            Ok(()) => match self
+                .local
+                .clipboard
+                .as_mut()
+                .map(|service| service.store_mut().record_copy(id, unix_now()))
+            {
+                Some(Ok(_)) => {
                     close = true;
                     let query = self.feature_query();
                     self.refresh_clipboard_rows(&query, cx);
@@ -3376,7 +4072,8 @@ impl crate::Launcher {
                     }
                     "Clipboard item copied — paste manually".to_owned()
                 }
-                Err(error) => format!("Copied, but history could not be updated: {error}"),
+                Some(Err(error)) => format!("Copied, but history could not be updated: {error}"),
+                None => "Clipboard item copied — paste manually".to_owned(),
             },
             Err(error) => format!("Clipboard copy failed: {error}"),
         };
@@ -3489,6 +4186,15 @@ impl crate::Launcher {
             self.execute_window_command(&id, window, cx);
             return;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(FeatureMode::Windows(mode)) = &self.local.mode
+            && mode.catalog
+        {
+            if let Some(id) = mode.selected().and_then(|row| row.command_id.clone()) {
+                self.execute_unix_window_command(&id, window, cx);
+            }
+            return;
+        }
         let query = self.feature_query();
         let (_filter, action) = query.split_once('|').unwrap_or((&query, ""));
         let action_text = action.trim();
@@ -3518,6 +4224,7 @@ impl crate::Launcher {
                 if outcome.is_some() {
                     // Ids and geometry are snapshot-scoped; refresh after acting.
                     mode.refresh();
+                    mode.use_catalog_artwork(&self.native_entries);
                     mode.apply_query(_filter.trim());
                 }
             }
@@ -3702,6 +4409,9 @@ impl crate::Launcher {
         match outcome {
             InsertionOutcome::Copied { .. } => format!("{subject} copied — paste manually"),
             InsertionOutcome::Inserted { .. } => format!("{subject} inserted"),
+            InsertionOutcome::ClipboardConflict => {
+                format!("{subject} was not pasted because the clipboard changed")
+            }
             InsertionOutcome::CopyFallback { reason, .. } => {
                 format!("{subject} copied — {reason}")
             }
@@ -3928,7 +4638,20 @@ impl crate::Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_composing(cx) && self.insert_snippet(id, cx) {
+        if self.is_composing(cx) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.insert_macos_snippet(id, window, cx);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(target) = self.local.x11_placement_target.clone() {
+            self.insert_x11_snippet(id, target, window, cx);
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        if self.insert_snippet(id, cx) {
             if let Ok(command_id) = CommandId::from_parts("snippet", id) {
                 self.engine.record_use(&command_id);
                 self.resync_search();
@@ -3937,6 +4660,109 @@ impl crate::Launcher {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn insert_x11_snippet(
+        &mut self,
+        id: &str,
+        target: ansa_platform_api::window::management::X11PlacementTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((snippet, context)) = self.snippet_for_insertion(id, cx) else {
+            return;
+        };
+        let text = match expand_placeholders(snippet.body(), &context) {
+            Ok(text) => ClipboardContent::Text(text),
+            Err(error) => {
+                self.notify_collection(error.to_string(), cx);
+                return;
+            }
+        };
+        if let Err(error) = self.dismiss_x11(false, window, cx) {
+            self.notify_collection(
+                format!("Could not dismiss ANSA: {error}. Choose Copy Snippet."),
+                cx,
+            );
+            return;
+        }
+        self.local.clipboard_replay_running = true;
+        let command = CommandId::from_parts("snippet", id).ok();
+        let task = cx.background_executor().spawn(async move {
+            ansa_platform_api::window::management::paste_x11_snippet(&target, &text)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.local.clipboard_replay_running = false;
+                if let Some(command) = command
+                    && matches!(
+                        &result,
+                        Ok(ansa_platform_api::window::WindowOutcome::Unverified { .. })
+                    )
+                {
+                    this.engine.record_use(&command);
+                    this.resync_search();
+                }
+                let message = window_outcome_message(result);
+                this.status.clone_from(&message);
+                this.notify_collection(message, cx);
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn insert_macos_snippet(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use ansa_platform_api::window::{WindowOutcome, management::insert_macos_selected_text};
+        let Some(target) = self.local.macos_placement_target else {
+            self.notify_collection(
+                "Summon ANSA from the editor with Accessibility granted, or choose Copy Snippet."
+                    .into(),
+                cx,
+            );
+            return;
+        };
+        let Some((snippet, context)) = self.snippet_for_insertion(id, cx) else {
+            return;
+        };
+        let text = match expand_placeholders(snippet.body(), &context) {
+            Ok(text) => ClipboardContent::Text(text),
+            Err(error) => {
+                self.notify_collection(error.to_string(), cx);
+                return;
+            }
+        };
+        self.dismiss(false, window, cx);
+        if self.visible {
+            self.notify_collection(
+                "ANSA could not dismiss safely; choose Copy Snippet.".into(),
+                cx,
+            );
+            return;
+        }
+        let ClipboardContent::Text(text) = &text else {
+            unreachable!()
+        };
+        let result = insert_macos_selected_text(target, text);
+        if matches!(
+            &result,
+            Ok(WindowOutcome::Applied | WindowOutcome::Unverified { .. })
+        ) && let Ok(command) = CommandId::from_parts("snippet", id)
+        {
+            self.engine.record_use(&command);
+            self.resync_search();
+        }
+        let message = match result {
+            Ok(WindowOutcome::Applied) => "Snippet inserted and read back".into(),
+            Ok(WindowOutcome::Unverified { reason }) => reason,
+            Ok(outcome) => format!("{outcome}. Choose Copy Snippet to paste manually."),
+            Err(error) => format!("{error}. Choose Copy Snippet to paste manually."),
+        };
+        self.status.clone_from(&message);
+        self.notify_collection(message, cx);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn insert_snippet(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         self.paste_snippet(id, true, cx)
     }
@@ -3945,10 +4771,18 @@ impl crate::Launcher {
         self.paste_snippet(id, false, cx)
     }
 
-    fn paste_snippet(&mut self, id: &str, insert: bool, cx: &mut Context<Self>) -> bool {
+    fn snippet_for_insertion(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(ansa_snippets::Snippet, PlaceholderContext)> {
+        if self.local.clipboard_replay_running {
+            self.notify_collection("Wait for the current clipboard copy to finish.".into(), cx);
+            return None;
+        }
         let Ok(id) = SnippetId::parse(id) else {
             self.notify_collection("Invalid snippet identity".into(), cx);
-            return false;
+            return None;
         };
         let Some(snippet) = self
             .local
@@ -3957,13 +4791,20 @@ impl crate::Launcher {
             .and_then(|service| service.library().get(&id).cloned())
         else {
             self.notify_collection("Snippet was not found".into(), cx);
-            return false;
+            return None;
         };
         let clipboard_text = cx.read_from_clipboard().and_then(|item| item.text());
         let mut context = PlaceholderContext::new(unix_now());
         if let Some(text) = clipboard_text {
             context = context.with_clipboard_text(text);
         }
+        Some((snippet, context))
+    }
+
+    fn paste_snippet(&mut self, id: &str, insert: bool, cx: &mut Context<Self>) -> bool {
+        let Some((snippet, context)) = self.snippet_for_insertion(id, cx) else {
+            return false;
+        };
         let target = self.local.insertion_target.clone();
         let policy = if insert && target.is_some() {
             InsertionPolicy::Automatic
@@ -4282,33 +5123,29 @@ impl crate::Launcher {
 }
 
 #[cfg(windows)]
-fn copy_history_content(window: &Window, content: &ClipboardContent) -> Result<(), String> {
+fn clipboard_owner_window(window: &Window) -> Result<std::num::NonZeroIsize, String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return Err("launcher window handle is unavailable".to_owned());
     };
-    match content {
-        ClipboardContent::Text(text) => ansa_clipboard::write_clipboard_text(handle.hwnd, text),
-        ClipboardContent::Image {
-            bytes, encoding, ..
-        } => ansa_clipboard::write_clipboard_image(handle.hwnd, bytes, *encoding),
-        ClipboardContent::FileList(_) => return Err("file-list copy is not implemented".to_owned()),
-    }
-    .map_err(|error| error.to_string())
+    Ok(handle.hwnd)
 }
 
-fn link_preview_from_metadata(metadata: crate::link_preview::LinkMetadata) -> LinkPreview {
-    LinkPreview {
-        title: metadata.title,
-        description: metadata.description,
-        site_name: metadata.site_name,
-        image: None,
-        favicon: None,
-        status: LinkPreviewStatus::Ready,
-        retry_after: None,
+#[cfg(windows)]
+fn copy_history_content(
+    owner: std::num::NonZeroIsize,
+    content: &ClipboardContent,
+) -> Result<(), String> {
+    match content {
+        ClipboardContent::Text(text) => ansa_clipboard::write_clipboard_text(owner, text),
+        ClipboardContent::Image {
+            bytes, encoding, ..
+        } => ansa_clipboard::write_clipboard_image(owner, bytes, *encoding),
+        ClipboardContent::FileList(paths) => ansa_clipboard::write_clipboard_files(owner, paths),
     }
+    .map_err(|error| error.to_string())
 }
 
 /// Splits a command line into arguments, honouring single and double quotes
@@ -4402,6 +5239,7 @@ fn filter_match_label(filter: ClipboardTypeFilter) -> &'static str {
         ClipboardTypeFilter::Text => "Filter: Text",
         ClipboardTypeFilter::Link => "Filter: Link",
         ClipboardTypeFilter::Image => "Filter: Image",
+        ClipboardTypeFilter::Files => "Filter: Files",
     }
 }
 
@@ -4421,7 +5259,7 @@ fn parse_window_action(action: &str) -> Option<WindowAction> {
 }
 
 fn is_window_catalog(query: &str) -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
         && query.split_once(' ').is_some_and(|(first, rest)| {
             first.eq_ignore_ascii_case("window")
                 && rest
@@ -4429,6 +5267,29 @@ fn is_window_catalog(query: &str) -> bool {
                     .next()
                     .is_some_and(|next| next.eq_ignore_ascii_case("management"))
         })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn no_unix_target() -> ansa_platform_api::window::WindowError {
+    ansa_platform_api::window::WindowError::Denied {
+        reason: "no eligible foreground window".into(),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn window_outcome_message(
+    result: Result<
+        ansa_platform_api::window::WindowOutcome,
+        ansa_platform_api::window::WindowError,
+    >,
+) -> String {
+    match result {
+        Ok(ansa_platform_api::window::WindowOutcome::Applied) => {
+            "Window change observed".to_owned()
+        }
+        Ok(outcome) => outcome.to_string(),
+        Err(error) => error.to_string(),
+    }
 }
 
 #[cfg(windows)]
@@ -4489,6 +5350,15 @@ mod tests {
         );
         assert_eq!(feature_prefix("windowed"), None);
         assert_eq!(feature_prefix("search snippets"), None);
+        assert_eq!(
+            feature_prefix("Window Management Settings"),
+            None,
+            "the settings command must not open an empty window browser"
+        );
+        assert_eq!(
+            feature_prefix("Window Management"),
+            Some((FeatureKind::Windows, ""))
+        );
     }
 
     #[test]

@@ -1,5 +1,8 @@
 //! Bounded ICCCM selection reader with an XFixes generation monitor.
 
+mod replay;
+pub(super) use replay::serve;
+
 use std::cell::Cell;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +21,7 @@ use x11rb::rust_connection::{DefaultStream, PollMode, RustConnection, Stream};
 use x11rb_protocol::{RawFdContainer, parse_display, xauth};
 
 use super::{DEADLINE, connect_unix, failed, unavailable, wait};
-use crate::native::offer::{self, Dialect, Format, MAX_BYTES, MAX_OFFER_TYPES, Scratch};
+use crate::native::offer::{self, Dialect, Format, MAX_OFFER_TYPES, Scratch};
 use crate::native::{next_generation, unchanged};
 use crate::{CapturePolicy, ClipboardError, ClipboardSnapshot, SourceApp, SourceConfidence};
 
@@ -385,6 +388,11 @@ impl Reader {
         self.sync_selection()
     }
 
+    pub(super) fn sequence(&mut self) -> Result<u64, ClipboardError> {
+        self.probe()?;
+        Ok(self.generation)
+    }
+
     pub(super) fn read(
         &mut self,
         policy: Option<&CapturePolicy>,
@@ -519,11 +527,21 @@ impl Reader {
                     .position(|item| item == name)
                     .map(|index| atoms[index])
                     .ok_or_else(|| failed("resolve X11 transfer type"))?;
-                let data = self.transfer(window, generation, target, target, 8, MAX_BYTES)?;
+                let data = self.transfer(
+                    window,
+                    generation,
+                    target,
+                    target,
+                    8,
+                    format.transfer_limit(),
+                )?;
                 match format {
                     Format::Text => offer::text(&data.0),
-                    Format::Files => offer::uri_list(&data.0),
-                    Format::Image => unreachable!("the offer layer never requests image bytes"),
+                    Format::Files => offer::linux_files(name, &data.0),
+                    Format::Image(encoding) => offer::image(&data.0, encoding),
+                    Format::UnsupportedImage => {
+                        unreachable!("unsupported image is never requested")
+                    }
                 }
             },
         )

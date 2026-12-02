@@ -14,6 +14,16 @@ These are planned matrix rows, not supported configurations. A release owner who
 
 ## Native session and evidence setup
 
+The [WSL lifecycle run](build/linux-wsl.md#x11-launcher-and-wslg-follow-up)
+adds a Linux functional fixture for synthetic X11 shortcut delivery, retained
+launcher mapping, focus return, placement, workspace operations and native close. It used Xvfb and
+Openbox and supplies no physical shortcut, screen-reader, compositor-specific
+or release acceptance.
+The current CI definition also runs the two unique-pasteboard fixtures on
+macOS after the existing full desktop build and startup smoke. A completed
+run of that definition, and a separate TCC-authorized Accessibility run, are
+still needed for this revision.
+
 1. **Identify the build.** Use the exact proposed release executable for each native Rust target (an unpromoted experiment can diagnose, not accept). Build from a clean checkout using a fresh target directory; record `git rev-parse HEAD`, empty `git status --porcelain`, exact build command including target, features and profile, renderer pin/revision and adapter, fixture revision/configuration, actual launch argument array, absolute executable path and SHA-256 (`shasum -a 256` on macOS, `sha256sum` on Linux). Preserve the build log and identical executable bytes. The release owner independently hashes the final executable to be shipped for each target; a source commit match does not prove that an unsigned build, a debug build or a differently configured release is the shipped executable. Link the renderer promotion decision for AT; for glass link the build decision identifying the proposed app artifact. Do not use `--smoke-test`, `--interaction-smoke-test`, or any mode that dispatches input instead of a person.
 2. **Isolate session data.** On an authorized test workstation use a fresh test account/profile and a pasteboard dedicated to test strings (or type them). Do not read personal clipboard history, private windows, notifications or files. Use inert actions and fixture-only data for all potentially consequential steps. Use fixture mode to isolate discovery where appropriate, but also verify J1 and focus return in the normal launcher startup path. Reset fixture state between journeys and between testers. An unreachable surface is `not-run`/blocking, not a substituted pass. Record focus and hotkey failure independently; use the supported fallback launch path, not an invented shortcut.
 3. **Record exact native configuration.** Record full OS version and build/image, physical hardware model/architecture, display type, resolution/scale, locale/input method, contrast and reduced-motion modes. For Linux also record distro, kernel/image build, desktop/session and compositor versions, Orca and AT-SPI versions, speech backend and adapter flags. For macOS record VoiceOver build/version (or explicitly bundled with the named OS build), voice, verbosity, keyboard layout and modifiers. Keep run ID, tester identity/role, implementation involvement, start time and timezone. Preserve exact key chords and user-visible settings.

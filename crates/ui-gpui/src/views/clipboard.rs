@@ -36,8 +36,10 @@ pub(crate) enum ClipboardKind {
     Text,
     /// Text whose first line is an HTTP(S) URL.
     Link,
-    /// Image content; capture is not implemented yet.
+    /// Image content.
     Image,
+    /// A selection of local files or folders.
+    Files,
 }
 
 impl ClipboardKind {
@@ -46,6 +48,7 @@ impl ClipboardKind {
             Self::Text => "Text",
             Self::Link => "Link",
             Self::Image => "Image",
+            Self::Files => "Files",
         }
     }
 
@@ -73,6 +76,8 @@ pub(crate) enum ClipboardTypeFilter {
     Link,
     /// Images only.
     Image,
+    /// File selections only.
+    Files,
 }
 
 impl ClipboardTypeFilter {
@@ -82,6 +87,7 @@ impl ClipboardTypeFilter {
             Self::Text => "Text",
             Self::Link => "Link",
             Self::Image => "Image",
+            Self::Files => "Files",
         }
     }
 
@@ -91,6 +97,7 @@ impl ClipboardTypeFilter {
             Self::Text => kind == ClipboardKind::Text,
             Self::Link => kind == ClipboardKind::Link,
             Self::Image => kind == ClipboardKind::Image,
+            Self::Files => kind == ClipboardKind::Files,
         }
     }
 
@@ -100,79 +107,8 @@ impl ClipboardTypeFilter {
             Self::All => Self::Text,
             Self::Text => Self::Link,
             Self::Link => Self::Image,
-            Self::Image => Self::All,
-        }
-    }
-}
-
-/// State of the network-backed link preview.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum LinkPreviewStatus {
-    /// A bounded fetch is running.
-    Loading,
-    /// Metadata and optional images were fetched.
-    Ready,
-    /// The fetch failed; the string is display-safe.
-    Failed(String),
-}
-
-impl fmt::Debug for LinkPreviewStatus {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Loading => formatter.write_str("Loading"),
-            Self::Ready => formatter.write_str("Ready"),
-            Self::Failed(reason) => formatter.debug_tuple("Failed").field(reason).finish(),
-        }
-    }
-}
-
-/// Fetched link metadata plus bounded PNG preview images.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct LinkPreview {
-    pub(crate) title: Option<String>,
-    pub(crate) description: Option<String>,
-    pub(crate) site_name: Option<String>,
-    pub(crate) image: Option<crate::link_preview::PreviewImage>,
-    pub(crate) favicon: Option<crate::link_preview::PreviewImage>,
-    pub(crate) status: LinkPreviewStatus,
-    pub(crate) retry_after: Option<std::time::Instant>,
-}
-
-impl fmt::Debug for LinkPreview {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("LinkPreview")
-            .field("title", &self.title)
-            .field(
-                "description_chars",
-                &self.description.as_ref().map(String::len),
-            )
-            .field("site_name", &self.site_name)
-            .field("has_image", &self.image.is_some())
-            .field("has_favicon", &self.favicon.is_some())
-            .field("status", &self.status)
-            .finish()
-    }
-}
-
-impl LinkPreview {
-    pub(crate) fn loading() -> Self {
-        Self {
-            title: None,
-            description: None,
-            site_name: None,
-            image: None,
-            favicon: None,
-            status: LinkPreviewStatus::Loading,
-            retry_after: None,
-        }
-    }
-
-    pub(crate) fn failed(reason: impl Into<String>) -> Self {
-        Self {
-            status: LinkPreviewStatus::Failed(reason.into()),
-            retry_after: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
-            ..Self::loading()
+            Self::Image => Self::Files,
+            Self::Files => Self::All,
         }
     }
 }
@@ -203,8 +139,6 @@ pub(crate) struct ClipboardPreview {
     pub(crate) copy_count: u64,
     /// Whether the item is pinned.
     pub(crate) pinned: bool,
-    /// Network-backed preview for link rows.
-    pub(crate) link: Option<LinkPreview>,
     /// Display-only thumbnail for image rows.
     pub(crate) image: ImagePreview,
 }
@@ -228,7 +162,6 @@ impl fmt::Debug for ClipboardPreview {
             .field("truncated", &self.truncated)
             .field("source", &self.source)
             .field("last_copied_at", &self.last_copied_at)
-            .field("link", &self.link)
             .field("has_image", &matches!(self.image, ImagePreview::Ready(_)))
             .finish()
     }
@@ -464,10 +397,6 @@ impl ClipboardMode {
     /// Full selected-item preview, when loaded by A0.
     pub(crate) fn preview(&self) -> Option<&ClipboardPreview> {
         self.preview.as_deref()
-    }
-
-    pub(crate) fn preview_mut(&mut self) -> Option<&mut ClipboardPreview> {
-        self.preview.as_deref_mut()
     }
 
     /// Replace the selected-item preview.
@@ -784,6 +713,8 @@ mod tests {
         mode.set_type_filter(ClipboardTypeFilter::Image);
         assert_eq!(mode.visible_len(), 0);
         assert!(mode.selected().is_none());
+        mode.cycle_type_filter();
+        assert_eq!(mode.type_filter(), ClipboardTypeFilter::Files);
         mode.cycle_type_filter();
         assert_eq!(mode.type_filter(), ClipboardTypeFilter::All);
     }

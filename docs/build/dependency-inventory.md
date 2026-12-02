@@ -6,14 +6,14 @@ This file is generated from `Cargo.lock`, `cargo metadata --locked --offline`
 and `scripts/dependencies/review-status.toml`. It is a build/tooling artifact,
 not a legal review or a claim that every locked package is used on every OS.
 
-- Cargo.lock SHA-256 (LF-normalized): `38c962c32825b2486c35cf9e4d50493a0d760ac7df9d65eab083249fa271616c`
+- Cargo.lock SHA-256 (LF-normalized): `8e1da3c2ae20428109c99bcfe9f88577e1634560cd12025b63bf7ac0b1823d8a`
 - Lock identity normalizes CRLF pairs to LF only; lone CR, UTF-8 and all
   other bytes are preserved. Registry artifact checksums below are raw.
 - Lockfile format: v3
-- Packages: **767** (21 first-party workspace, 746 third-party)
-- License declared: **767**; license unknown: **0**
-- SPDX expression emitted: **716**; `NOASSERTION`: **51** (allowlist/legacy limitation, not an invalid-license judgment)
-- Review status: **21 reviewed, 746 unreviewed**
+- Packages: **765** (21 first-party workspace, 744 third-party)
+- License declared: **765**; license unknown: **0**
+- SPDX expression emitted: **716**; `NOASSERTION`: **49** (allowlist/legacy limitation, not an invalid-license judgment)
+- Review status: **21 reviewed, 744 unreviewed**
 - Review policy: first-party workspace members with a declared license are
   marked reviewed for that manifest declaration; this is not a legal review.
   Third-party packages remain unreviewed unless explicitly recorded in
@@ -32,9 +32,9 @@ libraries, Rust toolchain components, GitHub Actions, and the excluded
 
 | Filter | Packages observed |
 |---|---:|
-| linux | 607 |
-| macos | 541 |
-| windows | 529 |
+| linux | 605 |
+| macos | 539 |
+| windows | 527 |
 
 ## License expressions
 
@@ -62,7 +62,6 @@ libraries, Rust toolchain components, GitHub Actions, and the excluded
 | BSD-2-Clause OR Apache-2.0 OR MIT | 2 |
 | BSD-3-Clause OR Apache-2.0 | 2 |
 | CC0-1.0 | 2 |
-| CDLA-Permissive-2.0 | 2 |
 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 2 |
 | MIT OR Zlib OR Apache-2.0 | 2 |
 | Unlicense/MIT | 2 |
@@ -741,8 +740,6 @@ legacy forms are not normalised into a different SPDX expression.
 | wayland-sys | 0.31.11 | linux | registry+https://github.com/rust-lang/crates.io-index | d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be | MIT | unreviewed |
 | web-sys | 0.3.107 | none (locked only) | registry+https://github.com/rust-lang/crates.io-index | d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88 | MIT OR Apache-2.0 | unreviewed |
 | web-time | 1.1.0 | none (locked only) | registry+https://github.com/rust-lang/crates.io-index | 5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb | MIT OR Apache-2.0 | unreviewed |
-| webpki-roots | 0.26.11 | windows, macos, linux | registry+https://github.com/rust-lang/crates.io-index | 521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9 | CDLA-Permissive-2.0 | unreviewed |
-| webpki-roots | 1.0.0 | windows, macos, linux | registry+https://github.com/rust-lang/crates.io-index | 2853738d1cc4f2da3a225c18ec6c3721abb31961096e9dbf5ab35fa88b19cfdb | CDLA-Permissive-2.0 | unreviewed |
 | weezl | 0.1.12 | windows, macos, linux | registry+https://github.com/rust-lang/crates.io-index | a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88 | MIT OR Apache-2.0 | unreviewed |
 | which | 6.0.3 | windows, macos, linux | registry+https://github.com/rust-lang/crates.io-index | b4ee928febd44d98f2f459a4a79bd4d928591333a494a10a868418ac1b39cf1f | MIT | unreviewed |
 | winapi | 0.3.9 | windows | registry+https://github.com/rust-lang/crates.io-index | 5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419 | MIT/Apache-2.0 | unreviewed |

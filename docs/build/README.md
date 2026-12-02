@@ -9,6 +9,7 @@ validation evidence. It is tooling documentation, not a release approval.
 | [`toolchain.md`](toolchain.md) | Exact compiler pin, update procedure and local toolchain caveat |
 | [`ci.md`](ci.md) | Blocking macOS/Windows/Linux jobs, caching, offline resolution and secret policy |
 | [`native-smoke.md`](native-smoke.md) | Bounded native startup gate, success marker and hosted logs |
+| [`linux-wsl.md`](linux-wsl.md) | Native Linux build, GUI, X11, Sway and script verification under WSL 2 |
 | [`linux-compatibility.md`](linux-compatibility.md) | Temporary libc/xattr compatibility constraint, failure evidence and upgrade procedure |
 | [`dependency-inventory.md`](dependency-inventory.md) | Generated human-readable Cargo.lock inventory |
 | [`dependency-inventory.spdx.json`](dependency-inventory.spdx.json) | Generated SPDX 2.3-style machine inventory |

@@ -87,33 +87,149 @@ pub fn window_commands(windows: &[WindowInfo]) -> Vec<Command> {
 
 /// Root commands for the checked Windows window-management service.
 pub fn management_commands() -> Vec<Command> {
-    use ansa_platform_api::window::management::COMMANDS;
     if !cfg!(windows) {
         return Vec::new();
     }
-    let kind = || CommandKind::Feature {
-        namespace: "window".into(),
-    };
-    let catalog = Command::new(
+    std::iter::once(management_catalog_command())
+        .chain(builtin_management_commands(|definition| {
+            !ansa_platform_api::window::management::UNIX_COMMANDS
+                .iter()
+                .any(|unix| unix.id == definition.id)
+        }))
+        .collect()
+}
+
+fn management_catalog_command() -> Command {
+    Command::new(
         CommandId::parse(WINDOW_CATALOG_COMMAND_ID).expect("static window catalog id"),
         "Window Management",
-        kind(),
+        CommandKind::Feature {
+            namespace: "window".into(),
+        },
     )
     .with_search_role(ansa_domain::SearchRole::WindowManagement)
     .with_subtitle("Browse positioning, window state, and display commands")
-    .with_keywords(["window layout", "window commands"]);
-    std::iter::once(catalog)
-        .chain(COMMANDS.iter().map(|definition| {
+    .with_keywords(["window layout", "window commands"])
+}
+
+fn builtin_management_commands(
+    enabled: impl Fn(&ansa_platform_api::window::management::Definition) -> bool,
+) -> impl Iterator<Item = Command> {
+    ansa_platform_api::window::management::COMMANDS
+        .iter()
+        .chain(ansa_platform_api::window::management::UNIX_COMMANDS)
+        .filter(move |definition| enabled(definition))
+        .map(|definition| {
             Command::new(
                 CommandId::from_parts("window", definition.id).expect("static window command id"),
                 definition.title,
-                kind(),
+                CommandKind::Feature {
+                    namespace: "window".into(),
+                },
             )
             .with_search_role(ansa_domain::SearchRole::WindowManagement)
             .with_subtitle(definition.family)
             .with_keywords([definition.alias, definition.family])
-        }))
-        .collect()
+        })
+}
+
+/// Publish only the management operations supported by the probed desktop.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn unix_window_provider(
+    windows: &[WindowInfo],
+    ids: &[&str],
+    settings: &WindowSettings,
+) -> FeatureCommandProvider {
+    let mut commands = window_commands(windows);
+    if !ids.is_empty() {
+        commands.push(management_catalog_command());
+        commands.extend(builtin_management_commands(|definition| {
+            ids.contains(&definition.id) && settings.operation(definition.id).is_some()
+        }));
+        if let Ok(id) = CommandId::from_parts("window", "settings") {
+            commands.push(
+                Command::new(
+                    id,
+                    "Window Management Settings",
+                    CommandKind::Feature {
+                        namespace: "window".into(),
+                    },
+                )
+                .with_search_role(ansa_domain::SearchRole::WindowManagement)
+                .with_subtitle("Gaps, cycling and saved layouts"),
+            );
+        }
+        for (id, title) in [
+            ("switch-workspace", "Switch to Workspace"),
+            ("switch-next-workspace", "Next Workspace"),
+            ("switch-previous-workspace", "Previous Workspace"),
+            ("move-to-workspace", "Move Window to Workspace"),
+        ] {
+            if ids.contains(&id)
+                && let Ok(id) = CommandId::from_parts("window", id)
+            {
+                commands.push(
+                    Command::new(
+                        id,
+                        title,
+                        CommandKind::Feature {
+                            namespace: "window".into(),
+                        },
+                    )
+                    .with_search_role(ansa_domain::SearchRole::WindowManagement)
+                    .with_subtitle("Workspace Management"),
+                );
+            }
+        }
+        for (id, preset) in &settings.presets {
+            if settings.operation(id).is_some()
+                && let Ok(id) = CommandId::from_parts("window", id)
+            {
+                commands.push(
+                    Command::new(
+                        id,
+                        &preset.name,
+                        CommandKind::Feature {
+                            namespace: "window".into(),
+                        },
+                    )
+                    .with_search_role(ansa_domain::SearchRole::WindowManagement)
+                    .with_subtitle("Custom window command"),
+                );
+            }
+        }
+        if ids.contains(&"left-half") {
+            for (id, title) in std::iter::once(("capture-layout", "Save Current Window Layout"))
+                .chain(settings.layouts.iter().filter_map(|(id, layout)| {
+                    (!settings
+                        .commands
+                        .get(id)
+                        .is_some_and(|entry| entry.disabled))
+                    .then_some((id.as_str(), layout.name.as_str()))
+                }))
+            {
+                if let Ok(id) = CommandId::from_parts("window", id) {
+                    commands.push(
+                        Command::new(
+                            id,
+                            title,
+                            CommandKind::Feature {
+                                namespace: "window".into(),
+                            },
+                        )
+                        .with_search_role(ansa_domain::SearchRole::WindowManagement)
+                        .with_subtitle("Saved Window Layouts"),
+                    );
+                }
+            }
+        }
+        for command in &mut commands {
+            if let Some(prefs) = settings.commands.get(command.id.local()) {
+                command.alias = (!prefs.alias.is_empty()).then(|| prefs.alias.clone());
+            }
+        }
+    }
+    FeatureCommandProvider::new(WINDOW_PROVIDER_NAME, WINDOW_PROVIDER_PRIORITY, commands)
 }
 
 /// Builds the registered provider for a window snapshot.
@@ -268,5 +384,26 @@ mod tests {
     fn an_empty_snapshot_still_exposes_the_manager() {
         let commands = window_commands(&[]);
         assert_eq!(commands.len(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_provider_publishes_settings_and_workspace_actions() {
+        let ids = [
+            "left-half",
+            "switch-workspace",
+            "switch-next-workspace",
+            "switch-previous-workspace",
+            "move-to-workspace",
+        ];
+        let provider = unix_window_provider(&[], &ids, &WindowSettings::default());
+        let titles = provider
+            .commands()
+            .iter()
+            .map(|command| command.id.local())
+            .collect::<Vec<_>>();
+        for expected in ["settings", "switch-workspace", "move-to-workspace"] {
+            assert!(titles.contains(&expected), "missing {expected}");
+        }
     }
 }

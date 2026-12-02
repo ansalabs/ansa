@@ -1,5 +1,8 @@
 # Window Management on Windows
 
+For the macOS, X11 and Sway window-management support and acceptance gates, see the
+[desktop support matrix](../platform-parity.md#feature-support).
+
 Focus an application, summon ANSA, then search for a command such as **Left Half**, **Maximize**, or **Top Left Quarter**. Enter applies it to the application that was active before summon. **Window Management** browses the catalog by family. **Switch Windows** is a separate application-window picker; its Ctrl+K panel can apply the same layouts to the selected window.
 
 ## Command catalog

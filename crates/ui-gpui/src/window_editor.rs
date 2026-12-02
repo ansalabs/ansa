@@ -43,26 +43,7 @@ pub(crate) enum EditorKind {
     Grid(management::Target, WorkArea, GridSelection),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct GridSelection {
-    anchor: [u8; 2],
-    cursor: [u8; 2],
-    extending: bool,
-}
-
-impl GridSelection {
-    fn region(self) -> Region {
-        let [ax, ay] = self.anchor;
-        let [x, y] = self.cursor;
-        Region::from_edges([
-            ax.min(x) * 20,
-            ay.min(y) * 30,
-            (ax.max(x) + 1) * 20,
-            (ay.max(y) + 1) * 30,
-        ])
-        .expect("the grid selection is bounded")
-    }
-}
+use crate::window_surface::GridSelection;
 
 #[derive(Debug)]
 pub(crate) struct Editor {
@@ -938,11 +919,7 @@ impl Launcher {
         else {
             return;
         };
-        grid.cursor = cell;
-        if !grid.extending {
-            grid.anchor = cell;
-        }
-        grid.extending = !grid.extending;
+        grid.select(cell);
         let value = percent_text(grid.region().edges());
         self.form_inputs[0].update(cx, |input, cx| input.set_value(&value, window, cx));
         compat::focus(window, &self.form_inputs[0].focus_handle(cx), cx);
@@ -1606,17 +1583,7 @@ pub(crate) fn render(
         EditorKind::Grid(..) => {
             let active = parse_region(editor.fields[0].1.trim()).ok().map(Region::edges);
             div().flex().flex_col().gap_2()
-                .child(div().flex().flex_col().gap_1().children((0..4u8).map(|y| {
-                    div().flex().gap_1().children((0..6u8).map(|x| {
-                        let selected = active.is_some_and(|[l, t, r, b]| x * 20 >= l && (x + 1) * 20 <= r && y * 30 >= t && (y + 1) * 30 <= b);
-                        div().id(("grid-cell", usize::from(y * 6 + x)))
-                            .size(px(20.)).rounded(px(3.)).border_1().border_color(palette.line)
-                            .bg(if selected { palette.accent_text.opacity(0.55) } else { palette.theme.surface })
-                            .hover(|el| el.border_color(palette.accent_text))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| this.select_grid_cell([x, y], window, cx)))
-                    }).collect::<Vec<_>>())
-                }).collect::<Vec<_>>()))
+                .child(crate::window_surface::grid_cells(active, palette, cx, Launcher::select_grid_cell))
                 .child(div().text_xs().text_color(palette.subtle).child("Click two corners or use arrows; hold Shift to extend. Enter applies."))
         }
     };
