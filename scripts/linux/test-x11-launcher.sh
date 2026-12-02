@@ -55,6 +55,13 @@ wm_ready() { xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id #'; }
 find_target() {
     target=$(xdotool search --limit 1 --onlyvisible --class '^AnsaLifecycleTarget$' 2>/dev/null)
 }
+find_anchor() {
+    anchor=$(xdotool search --limit 1 --onlyvisible --class '^AnsaLifecycleAnchor$' 2>/dev/null)
+}
+find_second_anchor() {
+    second_anchor=$(xdotool search --limit 1 --onlyvisible --class '^AnsaLifecycleAnchorTwo$' 2>/dev/null)
+}
+
 find_launcher() {
     launcher=$(xdotool search --onlyvisible --class '^dev\.ansa\.launcher$' 2>/dev/null)
 }
@@ -75,9 +82,34 @@ closed() { ! kill -0 "$app" 2>/dev/null; }
 desktop_is() { xprop -root _NET_CURRENT_DESKTOP | grep -Eq " = $1$"; }
 target_desktop_is() { xprop -id "$target" _NET_WM_DESKTOP | grep -Eq " = $1$"; }
 search_command() {
-    xdotool key ctrl+a BackSpace
+    # Synthetic chords can leave a modifier latched on a loaded server; clear
+    # it so the following text is not delivered as control characters.
+    xdotool keyup ctrl shift alt super space
+    xdotool key --repeat 60 BackSpace
     xdotool type --delay 45 "$1"
+    # Let ranking reconcile the completed query before activating the row.
+    sleep 0.4
     xdotool key Return
+}
+# The picker is a second keyboard surface. On a loaded runner the first Down
+# can arrive before it renders, so allow it to settle before selecting.
+select_workspace() {
+    local command=$1 predicate=$2 expected=$3
+    search_command "$command"
+    # The software-rendered launcher can still be finishing its remap when
+    # focus is observed; queued keys need this settle window.
+    sleep 1.5
+    xdotool key Down Return
+    for _ in $(seq 1 120); do
+        "$predicate" "$expected" && return 0
+        sleep 0.1
+    done
+    echo "Timed out: $command did not select workspace $expected" >&2
+    echo "desktop: $(xprop -root _NET_CURRENT_DESKTOP)" >&2
+    echo "active: $(xdotool getactivewindow 2>&1 || true) $(xprop -id "$(xdotool getactivewindow 2>/dev/null)" WM_CLASS 2>&1 || true)" >&2
+    echo "input focus: $(xdotool getwindowfocus 2>&1 || true) $(xprop -id "$(xdotool getwindowfocus 2>/dev/null)" WM_CLASS 2>&1 || true)" >&2
+    xwininfo -id "$launcher" 2>&1 | grep 'Map State' >&2 || true
+    return 1
 }
 
 openbox --sm-disable >"$2/openbox.log" 2>&1 &
@@ -87,6 +119,25 @@ xterm -class AnsaLifecycleTarget -title 'ANSA lifecycle target' -geometry 52x18+
     -e sleep 80 >"$run_dir/target.log" 2>&1 &
 pids+=("$!")
 await 'test-owned XTerm' find_target
+# A real session usually keeps another focusable window on the original
+# workspace. Without one, X focus becomes None and synthetic key events are
+# discarded before any root-level passive grab can run.
+xterm -class AnsaLifecycleAnchor -title 'ANSA lifecycle anchor' -geometry 30x8+60+560 \
+    -e sleep 80 >"$run_dir/anchor.log" 2>&1 &
+pids+=("$!")
+await 'second test-owned window' find_anchor
+# Keep a focusable window on the second workspace too, so a workspace with
+# no application still has a real keyboard destination.
+xterm -class AnsaLifecycleAnchorTwo -title 'ANSA lifecycle anchor two' -geometry 30x8+400+560 \
+    -e sleep 80 >"$run_dir/anchor-two.log" 2>&1 &
+pids+=("$!")
+await 'third test-owned window' find_second_anchor
+xdotool set_desktop_for_window "$second_anchor" 1
+for _ in $(seq 1 50); do
+    xprop -id "$second_anchor" _NET_WM_DESKTOP | grep -Eq ' = 1$' && break
+    sleep 0.1
+done
+xprop -id "$second_anchor" _NET_WM_DESKTOP | grep -Eq ' = 1$'
 ./target/debug/ansa-desktop >"$2/ansa.log" 2>&1 &
 app=$!
 pids+=("$app")
@@ -154,38 +205,47 @@ await 'target remains minimized' hidden "$target"
 xdotool windowactivate "$target"
 await 'target restored for workspace placement' active_is "$target"
 await 'Openbox starts on the first workspace' desktop_is 0
+# Let the window manager's recent-focus guard expire before the summon.
+sleep 0.8
 xdotool key ctrl+space
 await 'launcher opened for workspace move' active_is "$launcher"
-search_command 'Move Window to Workspace'
-sleep 0.3
-xdotool key Down Return
+select_workspace 'Move Window to Workspace' target_desktop_is 1
 await 'named workspace picker moves the captured window' target_desktop_is 1
 await 'workspace move dismisses launcher' hidden "$launcher"
 await 'workspace move leaves current workspace unchanged' desktop_is 0
 
+xdotool windowactivate "$anchor"
+await 'anchor focused on the original workspace' active_is "$anchor"
+sleep 0.8
 xdotool key ctrl+space
 await 'launcher opened for workspace switch' active_is "$launcher"
-search_command 'Switch to Workspace'
-sleep 0.3
-xdotool key Down Return
+select_workspace 'Switch to Workspace' desktop_is 1
 await 'named workspace picker switches the desktop' desktop_is 1
 await 'launcher dismissed after workspace switch' hidden "$launcher"
 
+xdotool windowactivate "$target"
+await 'moved target focused on its new workspace' active_is "$target"
+sleep 0.8
 xdotool key ctrl+space
 await 'retained launcher opened on the new workspace' active_is "$launcher"
 desktop_is 1
 same_launcher
 search_command 'Switch Windows'
-sleep 0.3
+sleep 0.6
+xdotool type --delay 45 'ANSA lifecycle target'
+sleep 0.6
 xdotool key ctrl+k
-sleep 0.3
+sleep 0.6
 xdotool type --delay 45 'Move Window to Workspace'
 xdotool key Return
-sleep 0.3
+sleep 0.6
 xdotool key Return
 await 'contextual workspace picker moves the chosen window' target_desktop_is 0
 await 'contextual move leaves current workspace unchanged' desktop_is 1
 
+xdotool windowactivate "$second_anchor"
+await 'second anchor focused after the contextual move' active_is "$second_anchor"
+sleep 0.8
 xdotool key ctrl+space
 await 'launcher reopened for Previous Workspace' active_is "$launcher"
 xdotool key Escape
@@ -194,6 +254,9 @@ search_command 'Previous Workspace'
 await 'Previous Workspace switches back' desktop_is 0
 await 'Previous Workspace dismisses launcher' hidden "$launcher"
 
+xdotool windowactivate "$anchor"
+await 'anchor focused before the final summon' active_is "$anchor"
+sleep 0.8
 xdotool key ctrl+space
 await 'launcher reopened for native close' active_is "$launcher"
 xdotool key alt+F4

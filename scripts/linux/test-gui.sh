@@ -107,7 +107,7 @@ shot() {
 }
 
 shot 01-launcher
-clear_query() { xdotool key ctrl+a BackSpace; sleep 0.2; }
+clear_query() { xdotool key --repeat 60 BackSpace; sleep 0.2; }
 search() { clear_query; xdotool type --delay 25 "$1"; sleep 0.8; }
 leave_view() { xdotool key Escape; sleep 0.3; }
 
