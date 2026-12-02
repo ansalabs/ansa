@@ -11,6 +11,16 @@ publish = false
 name = "ansa_platform_api"
 path = "src/lib.rs"
 
+[features]
+# Builds the test-owned X11 window client used by the Linux integration
+# fixtures. It is not part of the product binary.
+x11-test-window = []
+
+[[example]]
+name = "x11_test_window"
+path = "examples/x11_test_window.rs"
+required-features = ["x11-test-window"]
+
 [dependencies]
 ansa-clipboard = { path = "../clipboard" }
 ansa-quicklinks = { path = "../quicklinks" }
@@ -23,9 +33,13 @@ ansa-platform-windows = { path = "../platform-windows" }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["event", "net"] }
+rustix = { version = "1.1", features = ["event", "net", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tempfile = "3"
-x11rb = { version = "0.13", features = ["randr", "xkb"] }
+wayland-client = "0.31.15"
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+x11rb = { version = "0.13", features = ["randr", "xkb", "xtest"] }
 x11rb-protocol = "0.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]

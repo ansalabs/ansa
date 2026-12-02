@@ -64,16 +64,6 @@ pub fn capture_placement(target: &Target) -> Result<(WindowBounds, WorkArea, boo
     ))
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Preferences {
-    pub gaps: Gaps,
-    pub cycle_fractions: bool,
-    pub cycle_displays: bool,
-    pub scale_on_display: bool,
-    pub resize_increment: Option<u16>,
-    pub movement_increment: u16,
-}
-
 struct Change {
     target: Target,
     original: win::Placement,
@@ -128,15 +118,7 @@ pub fn apply(
     } else {
         0
     };
-    let mut effective = match (action, fraction) {
-        (Tile(region), index @ (1 | 2)) if region == Region::new(0, 0, 60, 120) => {
-            tile(0, 0, if index == 1 { 80 } else { 40 }, 120)
-        }
-        (Tile(region), index @ (1 | 2)) if region == Region::new(60, 0, 120, 120) => {
-            tile(if index == 1 { 40 } else { 80 }, 0, 120, 120)
-        }
-        _ => action,
-    };
+    let mut effective = cycled_fraction(action, fraction);
     if preferences.cycle_displays && cycle.is_some() {
         if let Tile(region) = action {
             let displays = native::displays().map_err(map_error)?;
@@ -173,17 +155,33 @@ pub fn apply(
         Restore => win::state(target, StateAction::Restore),
         ToggleMaximize => win::state(target, StateAction::ToggleMaximize),
         ToggleTopmost => win::state(target, StateAction::ToggleTopmost),
+        ToggleFullscreen | WorkspaceStep(_) | Workspace(_) => {
+            return Ok(WindowOutcome::Unsupported {
+                reason: "Windows does not expose a generic native fullscreen operation".into(),
+            })
+        }
         Close => win::state(target, StateAction::Close),
         Focus => win::state(target, StateAction::Focus),
         FocusStep { step, same_app } => {
             let next = navigation_target(target, step, same_app)?;
             win::state(&next, StateAction::Focus)
         }
-        Tile(region) => win::set_frame(
-            target,
-            to_native_bounds(region.bounds(work, preferences.gaps)),
-            true,
-        ),
+        Tile(_) | Move(..) | Grow(_) | MaxWidth | MaxHeight => {
+            let bounds = effective
+                .placement_bounds(
+                    frame,
+                    work,
+                    preferences.gaps,
+                    preferences.resize_increment.unwrap_or(80),
+                    preferences.movement_increment,
+                )
+                .expect("handled rectangular placement");
+            win::set_frame(
+                target,
+                to_native_bounds(bounds),
+                !matches!(effective, Move(..)),
+            )
+        }
         Preset {
             geometry,
             display,
@@ -258,42 +256,6 @@ pub fn apply(
                     Ok(result)
                 }
             }
-        }
-        Move(horizontal, vertical) => {
-            let step = if horizontal == Keep || vertical == Keep {
-                i32::from(preferences.movement_increment)
-            } else {
-                0
-            };
-            let x =
-                directional_anchor(frame.x, frame.width, inner.x, inner.width, horizontal, step);
-            let y =
-                directional_anchor(frame.y, frame.height, inner.y, inner.height, vertical, step);
-            win::set_frame(
-                target,
-                to_native_bounds(WindowBounds::new(x, y, frame.width, frame.height)),
-                false,
-            )
-        }
-        Grow(step) => {
-            let delta = step.saturating_mul(i32::from(preferences.resize_increment.unwrap_or(80)));
-            let width = (frame.width as i32).saturating_add(delta).max(160) as u32;
-            let height = (frame.height as i32).saturating_add(delta).max(120) as u32;
-            let bounds = WindowBounds::new(
-                frame.x.saturating_sub(delta / 2),
-                frame.y.saturating_sub(delta / 2),
-                width,
-                height,
-            );
-            win::set_frame(target, to_native_bounds(bounds.clamped_to(inner)), true)
-        }
-        MaxWidth | MaxHeight => {
-            let bounds = if effective == MaxWidth {
-                WindowBounds::new(inner.x, frame.y, inner.width, frame.height)
-            } else {
-                WindowBounds::new(frame.x, inner.y, frame.width, inner.height)
-            };
-            win::set_frame(target, to_native_bounds(bounds.clamped_to(inner)), true)
         }
         DisplayStep(_) | Display(_) => {
             let areas = native::displays().map_err(map_error)?;
@@ -432,48 +394,8 @@ fn minimize_display(display: usize) -> Result<WindowOutcome, WindowError> {
     }
 }
 
-fn relative_move(frame: WindowBounds, from: WorkArea, to: WorkArea) -> WindowBounds {
-    let x = relative_axis(frame.x, frame.width, from.x, from.width, to.x, to.width);
-    let y = relative_axis(frame.y, frame.height, from.y, from.height, to.y, to.height);
-    WindowBounds::new(x, y, frame.width, frame.height).clamped_to(to)
-}
-
-fn relative_axis(position: i32, size: u32, from: i32, span: u32, to: i32, new_span: u32) -> i32 {
-    let travel = i64::from(span.saturating_sub(size)).max(1);
-    let progress = (i64::from(position) - i64::from(from)).clamp(0, travel);
-    to + (progress * i64::from(new_span.saturating_sub(size)) / travel) as i32
-}
-
-fn anchor(position: i32, size: u32, start: i32, span: u32, anchor: Anchor) -> i32 {
-    let travel = span.saturating_sub(size) as i32;
-    match anchor {
-        Start => start,
-        Center => start + travel / 2,
-        End => start + travel,
-        Keep => position.clamp(start, start + travel),
-    }
-}
-
 fn denied(reason: &str) -> WindowOutcome {
     WindowOutcome::Denied {
         reason: reason.into(),
     }
-}
-
-fn directional_anchor(
-    position: i32,
-    size: u32,
-    start: i32,
-    span: u32,
-    edge: Anchor,
-    step: i32,
-) -> i32 {
-    if step > 0 {
-        match edge {
-            Start => return anchor(position.saturating_sub(step), size, start, span, Keep),
-            End => return anchor(position.saturating_add(step), size, start, span, Keep),
-            _ => {}
-        }
-    }
-    anchor(position, size, start, span, edge)
 }

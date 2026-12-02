@@ -20,6 +20,16 @@ pub enum HostBackend {
     Other,
 }
 
+/// Preflight the protocol requirements of the pinned GPUI 0.2.2 renderer.
+/// An inherited, single-use WAYLAND_SOCKET is left for GPUI to consume.
+#[cfg(target_os = "linux")]
+pub fn check_gpui_wayland() -> Result<(), String> {
+    if std::env::var_os("WAYLAND_SOCKET").is_some_and(|fd| !fd.is_empty()) {
+        return Ok(());
+    }
+    crate::window::wayland::check_gpui_protocols()
+}
+
 impl HostBackend {
     /// Detects the session conservatively: Wayland takes precedence over an
     /// XWayland `DISPLAY`, and headless gets no global grabs.
@@ -206,7 +216,10 @@ impl HostLifecycle {
     /// Whether the pinned GPUI integration has a retained hide/show route.
     /// Hiding without a working summon route is never advised.
     pub const fn can_hide_retained(self) -> bool {
-        matches!(self.backend, HostBackend::Windows | HostBackend::MacOs)
+        matches!(
+            self.backend,
+            HostBackend::Windows | HostBackend::MacOs | HostBackend::X11
+        )
     }
 
     /// Classifies an observation after a bounded native focus check. An
@@ -234,7 +247,7 @@ impl HostLifecycle {
                 PositionOutcome::Unsupported("The Wayland compositor places toplevel windows")
             }
             HostBackend::X11 => PositionOutcome::Degraded(
-                "X11 work area is advisory; GPUI owns placement and does not expose its window ID",
+                "X11 work area is advisory; the window manager places the launcher",
             ),
             HostBackend::Headless | HostBackend::Other => {
                 PositionOutcome::Unsupported("No supported display backend")
@@ -252,6 +265,29 @@ impl HostLifecycle {
             return Err("X11 work area is unavailable outside an X11 session");
         }
         x11::work_area()
+    }
+
+    /// Read mapping and EWMH foreground state for this process's launcher.
+    #[cfg(target_os = "linux")]
+    pub fn x11_launcher_state(self, app_id: &str) -> Result<(bool, bool), String> {
+        if self.backend != HostBackend::X11 {
+            return Err("Not an X11 desktop".into());
+        }
+        crate::window::x11_imp::launcher_state(app_id).map_err(|error| error.to_string())
+    }
+
+    /// Keep a summoned launcher on the user's current EWMH workspace.
+    #[cfg(target_os = "linux")]
+    pub fn x11_launcher_follow_workspace(self, app_id: &str) -> Result<(), String> {
+        use crate::window::WindowOutcome;
+        if self.backend != HostBackend::X11 {
+            return Err("Not an X11 desktop".into());
+        }
+        match crate::window::x11_imp::launcher_follow_workspace(app_id) {
+            Ok(WindowOutcome::Applied) => Ok(()),
+            Ok(outcome) => Err(outcome.to_string()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     /// Orders the retained launcher in/out, reading visibility back

@@ -8,8 +8,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
-use x11rb::protocol::xkb::{BoolCtrl, ConnectionExt as _, PerClientFlag, ID};
-use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Mapping, ModMask};
+use x11rb::protocol::xkb::{
+    BoolCtrl, ConnectionExt as _, EventType, MapPart, PerClientFlag, SelectEventsAux, ID,
+};
+use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Mapping, ModMask, Window};
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 
@@ -29,7 +31,7 @@ impl Registration {
         let worker = thread::Builder::new()
             .name("ansa-hotkey-x11".into())
             .spawn(move || {
-                let (connection, keycode) = match reserve(binding, deadline) {
+                let (connection, root, mut keycode) = match reserve(binding, deadline) {
                     Ok(route) => route,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -50,6 +52,7 @@ impl Registration {
                         .set_deadline(Instant::now() + Duration::from_millis(100));
                     // Only bounded work per iteration so stop isn't starved by
                     // unrelated events, server failure or busy clients.
+                    let mut mapping_changed = false;
                     for _ in 0..64 {
                         match connection.poll_for_event() {
                             Ok(Some(Event::KeyPress(event)))
@@ -68,13 +71,40 @@ impl Registration {
                             Ok(Some(Event::MappingNotify(event)))
                                 if event.request != Mapping::POINTER =>
                             {
-                                return
+                                mapping_changed = true;
+                                break;
+                            }
+                            Ok(Some(Event::XkbMapNotify(_) | Event::XkbNewKeyboardNotify(_))) => {
+                                mapping_changed = true;
+                                break;
                             }
                             Ok(Some(_)) => {}
                             Ok(None) => break,
                             Err(_) => return,
                         }
                     }
+                    if !mapping_changed {
+                        continue;
+                    }
+                    // A mapping notification ends this drain early. The old
+                    // passive grabs are tied to keycodes; release them before
+                    // resolving the symbolic binding against the new map.
+                    connection
+                        .stream()
+                        .set_deadline(Instant::now() + X11_TIMEOUT);
+                    if connection
+                        .ungrab_key(keycode, root, ModMask::ANY)
+                        .map_err(unavailable)
+                        .and_then(|cookie| cookie.check().map_err(unavailable))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let Ok(new_keycode) = grab_binding(&connection, root, binding) else {
+                        return;
+                    };
+                    keycode = new_keycode;
+                    down = false;
                 }
             })
             .map_err(|error| {
@@ -125,10 +155,12 @@ fn unavailable(error: impl std::fmt::Display) -> HotkeyError {
     HotkeyError::Unavailable(format!("X11 shortcut unavailable: {error}"))
 }
 
-fn reserve(binding: HotkeyBinding, deadline: Instant) -> Result<(XConnection, u8), HotkeyError> {
+fn reserve(
+    binding: HotkeyBinding,
+    deadline: Instant,
+) -> Result<(XConnection, Window, u8), HotkeyError> {
     let (conn, screen) = connect(deadline).map_err(unavailable)?;
-    let setup = conn.setup();
-    let root = setup.roots[screen].root;
+    let root = conn.setup().roots[screen].root;
     // A held shortcut should deliver one summon. Refuse the route if XKB
     // cannot give us real release events (not legacy repeat release/press pairs).
     if !conn
@@ -161,6 +193,29 @@ fn reserve(binding: HotkeyBinding, deadline: Instant) -> Result<(XConnection, u8
             "X11 did not enable XKB auto-repeat detection",
         ));
     }
+    let events = EventType::MAP_NOTIFY | EventType::NEW_KEYBOARD_NOTIFY;
+    let map_parts = MapPart::KEY_SYMS | MapPart::MODIFIER_MAP | MapPart::VIRTUAL_MOD_MAP;
+    conn.xkb_select_events(
+        u16::from(ID::USE_CORE_KBD),
+        0u8.into(),
+        events,
+        map_parts,
+        map_parts,
+        &SelectEventsAux::new(),
+    )
+    .map_err(unavailable)?
+    .check()
+    .map_err(unavailable)?;
+    let keycode = grab_binding(&conn, root, binding)?;
+    Ok((conn, root, keycode))
+}
+
+fn grab_binding(
+    conn: &XConnection,
+    root: Window,
+    binding: HotkeyBinding,
+) -> Result<u8, HotkeyError> {
+    let setup = conn.setup();
     let first = setup.min_keycode;
     let count = setup
         .max_keycode
@@ -288,7 +343,7 @@ fn reserve(binding: HotkeyBinding, deadline: Instant) -> Result<(XConnection, u8
         }
         subset = (subset - 1) & locks;
     }
-    Ok((conn, keycode))
+    Ok(keycode)
 }
 
 fn keysym(key: Key) -> u32 {

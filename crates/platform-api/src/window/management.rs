@@ -194,9 +194,12 @@ pub enum Operation {
     Undo,
     ToggleMaximize,
     ToggleTopmost,
+    ToggleFullscreen,
     Close,
     DisplayStep(i32),
     Display(WorkArea),
+    WorkspaceStep(i32),
+    Workspace(u32),
     Focus,
     FocusStep {
         step: i32,
@@ -246,6 +249,8 @@ impl Operation {
             Self::Restore | Self::Undo => "Restore Window",
             Self::ToggleMaximize => "Toggle Maximize",
             Self::ToggleTopmost => "Toggle Always on Top",
+            Self::ToggleFullscreen => "Toggle Fullscreen",
+            Self::WorkspaceStep(_) | Self::Workspace(_) => "Move to Workspace",
             Self::Close => "Close Window",
         }
     }
@@ -354,8 +359,190 @@ catalog! {
 }
 
 pub fn command(id: &str) -> Option<&'static Definition> {
-    COMMANDS.iter().find(|definition| definition.id == id)
+    COMMANDS
+        .iter()
+        .chain(UNIX_COMMANDS)
+        .find(|definition| definition.id == id)
 }
+
+pub static UNIX_COMMANDS: &[Definition] = &[
+    Definition {
+        id: "fullscreen",
+        title: "Toggle Fullscreen",
+        family: "Window State",
+        alias: "full screen",
+        operation: ToggleFullscreen,
+    },
+    Definition {
+        id: "next-workspace",
+        title: "Move Window to Next Workspace",
+        family: "Workspace Management",
+        alias: "next desktop",
+        operation: WorkspaceStep(1),
+    },
+    Definition {
+        id: "previous-workspace",
+        title: "Move Window to Previous Workspace",
+        family: "Workspace Management",
+        alias: "previous desktop",
+        operation: WorkspaceStep(-1),
+    },
+];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Preferences {
+    pub gaps: Gaps,
+    pub cycle_fractions: bool,
+    pub cycle_displays: bool,
+    pub scale_on_display: bool,
+    pub resize_increment: Option<u16>,
+    pub movement_increment: u16,
+}
+
+fn cycled_fraction(action: Operation, index: usize) -> Operation {
+    match (action, index % 3) {
+        (Tile(region), index @ (1 | 2)) if region == Region::new(0, 0, 60, 120) => {
+            tile(0, 0, if index == 1 { 80 } else { 40 }, 120)
+        }
+        (Tile(region), index @ (1 | 2)) if region == Region::new(60, 0, 120, 120) => {
+            tile(if index == 1 { 40 } else { 80 }, 0, 120, 120)
+        }
+        _ => action,
+    }
+}
+
+fn relative_move(frame: WindowBounds, from: WorkArea, to: WorkArea) -> WindowBounds {
+    fn axis(position: i32, size: u32, from: i32, span: u32, to: i32, new_span: u32) -> i32 {
+        let travel = i128::from(span.saturating_sub(size)).max(1);
+        let progress = (i128::from(position) - i128::from(from)).clamp(0, travel);
+        let offset = progress * i128::from(new_span.saturating_sub(size)) / travel;
+        (i128::from(to) + offset).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+    }
+    WindowBounds::new(
+        axis(frame.x, frame.width, from.x, from.width, to.x, to.width),
+        axis(frame.y, frame.height, from.y, from.height, to.y, to.height),
+        frame.width,
+        frame.height,
+    )
+    .clamped_to(to)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod desktop_history;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use desktop_history::*;
+
+impl Operation {
+    /// Whether this operation only needs ordinary rectangular placement.
+    pub fn is_basic_placement(self) -> bool {
+        matches!(
+            self,
+            Self::Tile(_) | Self::Move(..) | Self::Grow(_) | Self::MaxWidth | Self::MaxHeight
+        )
+    }
+
+    /// Compute a placement independently of the display server.
+    pub fn placement_bounds(
+        self,
+        frame: WindowBounds,
+        work: WorkArea,
+        gaps: Gaps,
+        resize_step: u16,
+        move_step: u16,
+    ) -> Option<WindowBounds> {
+        let inner = WorkArea::from_bounds(Region::FULL.bounds(work, gaps));
+        Some(match self {
+            Self::Tile(region) => region.bounds(work, gaps),
+            Self::Move(horizontal, vertical) => {
+                let step = if horizontal == Keep || vertical == Keep {
+                    i32::from(move_step)
+                } else {
+                    0
+                };
+                WindowBounds::new(
+                    directional_anchor(
+                        frame.x,
+                        frame.width,
+                        inner.x,
+                        inner.width,
+                        horizontal,
+                        step,
+                    ),
+                    directional_anchor(
+                        frame.y,
+                        frame.height,
+                        inner.y,
+                        inner.height,
+                        vertical,
+                        step,
+                    ),
+                    frame.width,
+                    frame.height,
+                )
+            }
+            Self::Grow(step) => {
+                let delta = step.saturating_mul(i32::from(resize_step));
+                WindowBounds::new(
+                    frame.x.saturating_sub(delta / 2),
+                    frame.y.saturating_sub(delta / 2),
+                    (frame.width as i32).saturating_add(delta).max(160) as u32,
+                    (frame.height as i32).saturating_add(delta).max(120) as u32,
+                )
+                .clamped_to(inner)
+            }
+            Self::MaxWidth => {
+                WindowBounds::new(inner.x, frame.y, inner.width, frame.height).clamped_to(inner)
+            }
+            Self::MaxHeight => {
+                WindowBounds::new(frame.x, inner.y, frame.width, inner.height).clamped_to(inner)
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn anchor(position: i32, size: u32, start: i32, span: u32, anchor: Anchor) -> i32 {
+    let travel = span.saturating_sub(size).min(i32::MAX as u32) as i32;
+    let end = start.saturating_add(travel);
+    match anchor {
+        Start => start,
+        Center => start.saturating_add(travel / 2),
+        End => end,
+        Keep => position.clamp(start, end),
+    }
+}
+
+fn directional_anchor(
+    position: i32,
+    size: u32,
+    start: i32,
+    span: u32,
+    edge: Anchor,
+    step: i32,
+) -> i32 {
+    if step > 0 {
+        match edge {
+            Start => return anchor(position.saturating_sub(step), size, start, span, Keep),
+            End => return anchor(position.saturating_add(step), size, start, span, Keep),
+            _ => {}
+        }
+    }
+    anchor(position, size, start, span, edge)
+}
+
+#[cfg(target_os = "macos")]
+pub use super::macos_imp::work_areas as macos_work_areas;
+#[cfg(target_os = "macos")]
+pub use super::macos_imp::{
+    apply_macos_placement, capture_macos_placement_target, capture_macos_window_target,
+    insert_macos_selected_text, macos_command_ids,
+};
+#[cfg(target_os = "linux")]
+pub use super::x11_imp::{
+    apply_x11_placement, apply_x11_with_preferences, capture_x11_placement_target,
+    capture_x11_window, paste_x11_snippet, switch_x11_workspace, x11_command_ids, x11_work_areas,
+    x11_workspaces, X11PlacementTarget, X11WorkspaceSelection, X11Workspaces,
+};
 
 #[cfg(windows)]
 mod windows;

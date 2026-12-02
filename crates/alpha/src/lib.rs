@@ -79,6 +79,8 @@ pub use snippet_provider::{
     snippet_provider,
 };
 pub use snippets::SnippetService;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use window_provider::unix_window_provider;
 pub use window_provider::{
     WINDOW_CATALOG_COMMAND_ID, WINDOW_MANAGE_COMMAND_ID, WINDOW_PROVIDER_NAME,
     WINDOW_PROVIDER_PRIORITY, configured_window_provider, management_commands, window_commands,

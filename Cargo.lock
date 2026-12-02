@@ -204,7 +204,11 @@ dependencies = [
  "plist",
  "raw-window-handle",
  "rustix 1.1.6",
+ "serde",
+ "serde_json",
  "tempfile",
+ "wayland-client",
+ "wayland-protocols-wlr",
  "x11rb",
  "x11rb-protocol",
 ]

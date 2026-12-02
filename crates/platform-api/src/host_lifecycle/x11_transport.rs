@@ -29,10 +29,15 @@ fn remaining(deadline: Instant) -> Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|time| !time.is_zero())
-        .ok_or_else(|| Error::new(ErrorKind::TimedOut, "Timed out waiting for the X11 server"))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::TimedOut,
+                "Timed out waiting for the desktop socket",
+            )
+        })
 }
 
-fn ready(fd: &impl AsFd, flags: PollFlags, deadline: Instant) -> Result<()> {
+pub(crate) fn ready(fd: &impl AsFd, flags: PollFlags, deadline: Instant) -> Result<()> {
     let mut fds = [PollFd::new(fd, flags)];
     loop {
         let time = remaining(deadline)?;
@@ -76,7 +81,7 @@ impl Stream for DeadlineStream {
     }
 }
 
-fn connect_socket(address: &SocketAddrUnix, deadline: Instant) -> Result<UnixStream> {
+pub(crate) fn connect_socket(address: &SocketAddrUnix, deadline: Instant) -> Result<UnixStream> {
     remaining(deadline)?;
     let fd = net::socket_with(
         AddressFamily::UNIX,
