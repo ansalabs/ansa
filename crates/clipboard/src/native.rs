@@ -213,7 +213,9 @@ pub(crate) mod offer {
     pub(crate) const MAX_BYTES: usize = crate::windows::MAX_TEXT_BYTES;
     pub(crate) const MAX_FILES: usize = crate::windows::MAX_FILES as usize;
     pub(crate) const MAX_PATH_BYTES: usize = crate::windows::MAX_PATH_UNITS as usize;
-    pub(crate) const REPLAY_MARKER: &str = "application/x-ansa-clipboard-replay";
+    // A reverse-DNS UTI is required by AppKit; an X11/Wayland MIME-style name
+    // with a slash is rejected as an invalid UTI.
+    pub(crate) const REPLAY_MARKER: &str = "dev.ansa.clipboard-replay";
 
     #[cfg(any(target_os = "linux", test))]
     pub(crate) const URI_LIST: &str = "text/uri-list";
@@ -251,7 +253,7 @@ pub(crate) mod offer {
         }
     }
 
-    fn marker(dialect: Dialect, name: &str) -> bool {
+    pub(super) fn marker(dialect: Dialect, name: &str) -> bool {
         let names: &[&str] = match dialect {
             #[cfg(any(target_os = "macos", test))]
             Dialect::Mac => &[
@@ -644,6 +646,22 @@ mod tests {
     fn store(dir: &std::path::Path, backend: MemorySealBackend) -> ClipboardStore {
         ClipboardStore::open_with_backend(dir, CapturePolicy::default(), Box::new(backend))
             .expect("fixture store")
+    }
+
+    #[test]
+    fn replay_marker_is_a_reverse_dns_type_appkit_accepts() {
+        // AppKit rejects a MIME-style name with a slash as an invalid UTI.
+        let labels = offer::REPLAY_MARKER.split('.').collect::<Vec<_>>();
+        assert!(labels.len() >= 2, "replay marker needs a reverse-DNS name");
+        assert!(
+            labels.iter().all(|label| !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+            "replay marker contains a character a UTI does not allow"
+        );
+        assert!(offer::marker(Dialect::Mac, offer::REPLAY_MARKER));
+        assert!(offer::marker(Dialect::Linux, offer::REPLAY_MARKER));
     }
 
     #[test]
